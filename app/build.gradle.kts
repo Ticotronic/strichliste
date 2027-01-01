@@ -18,8 +18,8 @@ android {
         applicationId = "de.ticotronic.strichliste"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
     signingConfigs {
         if (!keystore.isEmpty) create("release") {
@@ -52,6 +52,7 @@ dependencies {
     implementation(bom)
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.activity:activity-compose:1.12.4")
     testImplementation(bom)
     testImplementation("junit:junit:4.13.2")

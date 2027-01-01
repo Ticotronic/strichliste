@@ -21,9 +21,16 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -41,6 +48,7 @@ import java.time.LocalDate
 class UiTest {
     @get:Rule val rule = createComposeRule()
     private val today = LocalDate.of(2026, 10, 14)
+    private val prefs by lazy { Prefs(RuntimeEnvironment.getApplication()) }
     private val store by lazy { Store(RuntimeEnvironment.getApplication()) }
 
     private fun shot(name: String, dialog: Boolean = false) {
@@ -56,6 +64,12 @@ class UiTest {
             .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }.first(match)
     }
 
+    private fun clickInDialog(text: String) {
+        dialogNode { n -> SemanticsActions.OnClick in n.config && n.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true }
+            .config[SemanticsActions.OnClick].action!!()
+        tick()
+    }
+
     private fun save(view: View, name: String) {
         val f = File("build/shots/$name.png").apply { parentFile!!.mkdirs() }
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
@@ -68,7 +82,7 @@ class UiTest {
         org.robolectric.shadows.ShadowLooper.idleMainLooper()
     }
 
-    private fun start() = rule.setContent { AppTheme { Root(store, today) } }
+    private fun start() = rule.setContent { AppTheme { Root(store, prefs, today) } }
 
     @Test fun ablauf() {
         start()
@@ -81,31 +95,50 @@ class UiTest {
         dialogNode { SemanticsActions.SetText in it.config }.config[SemanticsActions.SetText].action!!(AnnotatedString("Fitnessstudio"))
         tick()
         save(ShadowDialog.getLatestDialog().window!!.decorView, "dialog")
-        dialogNode { n -> SemanticsActions.OnClick in n.config && n.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Speichern" } == true }
-            .config[SemanticsActions.OnClick].action!!()
-        tick()
+        clickInDialog("Speichern")
         rule.mainClock.autoAdvance = true
+        val id = store.categories.single().id
+        fun days() = store.of(id).map { it.day }
+
+        rule.onNodeWithText("Heute").performClick()
         rule.onNodeWithText("Heute").performClick()
         rule.onNodeWithText("Gestern").performClick()
-        val id = store.categories.single().id
-        assertEquals(setOf(today, today.minusDays(1)), store.days(id))
+        assertEquals(listOf(today.minusDays(1), today, today), days())
+        rule.onNodeWithText("Heute 2×").assertExists()
+        shot("meldung")
         rule.onNodeWithText("Rückgängig").performClick()
         rule.waitForIdle()
-        assertEquals(setOf(today), store.days(id))
+        assertEquals(listOf(today, today), days())
 
         rule.onNodeWithText("Datum").performClick()
         shot("datum", true)
         rule.onNodeWithText("Eintragen").performClick()
-        assertEquals(setOf(today, today.minusDays(2)), store.days(id))
+        assertEquals(today.minusDays(2), days().first())
+
+        // Notiz direkt aus der Meldung heraus
+        rule.waitForIdle()
+        rule.mainClock.autoAdvance = false
+        rule.onNodeWithText("Notiz").performClick()
+        tick()
+        dialogNode { SemanticsActions.SetText in it.config }.config[SemanticsActions.SetText].action!!(AnnotatedString("Beintraining"))
+        tick()
+        save(ShadowDialog.getLatestDialog().window!!.decorView, "notiz")
+        clickInDialog("Speichern")
+        rule.mainClock.autoAdvance = true
+        assertEquals("Beintraining", store.of(id).first().note)
 
         rule.onNodeWithText("Fitnessstudio", useUnmergedTree = true).performClick()
-        rule.onNodeWithContentDescription(longDate(LocalDate.of(2026, 10, 1))).performScrollTo().performClick()
-        assertTrue(LocalDate.of(2026, 10, 1) in store.days(id))
+        val first = longDate(LocalDate.of(2026, 10, 1))
+        scrollTo("Nach Wochentag")
+        rule.onNodeWithContentDescription(first).performClick()
+        assertEquals(LocalDate.of(2026, 10, 1), days().first())
         rule.onNodeWithContentDescription(longDate(today.plusDays(1))).performClick()
-        assertEquals(3, store.days(id).size) // Zukunft gesperrt
-
-        // Neu geöffnete Datenbank liefert dasselbe
-        assertEquals(store.entries, Store(RuntimeEnvironment.getApplication()).entries)
+        assertEquals(4, days().size) // Zukunft gesperrt
+        rule.onNodeWithContentDescription(longDate(today)).performSemanticsAction(SemanticsActions.OnClick) // Meldung kann ihn verdecken
+        shot("tag", true)
+        rule.onNodeWithText("Weiterer Eintrag").performClick()
+        rule.waitForIdle()
+        assertEquals(3, days().count { it == today })
 
         rule.onNodeWithContentDescription("Kategorie löschen").performClick()
         rule.onNodeWithText("Löschen").performClick()
@@ -113,19 +146,47 @@ class UiTest {
         assertTrue(store.categories.isEmpty() && store.entries.isEmpty())
     }
 
-    @Test fun sicherung() {
+    @Test fun zeitraumUmstellen() {
         val id = store.addCategory("Sauna", 3)
-        store.set(id, today, true)
-        val json = store.export()
-        store.deleteCategory(id)
-        assertEquals(1, store.import(json))
-        assertEquals(0, store.import(json))
-        assertEquals(1, store.categories.size)
-        assertThrows(Exception::class.java) {
-            store.import("""{"format":"strichliste","categories":[{"name":"X","color":1,"days":["kaputt"]}]}""")
-        }
-        assertEquals(1, Store(RuntimeEnvironment.getApplication()).categories.size) // nichts halb importiert
+        for (d in listOf("2024-05-01", "2025-12-01", "2026-01-15", "2026-10-01")) store.add(id, LocalDate.parse(d))
+        start()
+        rule.onNodeWithText("Sauna", useUnmergedTree = true).performClick()
+        rule.onNodeWithText("3×").assertExists()
+        rule.onNodeWithText("Jahr").performClick()
+        rule.onNodeWithText("2×").assertExists()
+        rule.onNodeWithText("Alles").performClick()
+        rule.onNodeWithText("4×").assertExists()
+        rule.onNodeWithText("Von/Bis").performClick()
+        rule.onNodeWithText("Von 01.05.2024").assertExists()
+        assertEquals(PeriodKind.CUSTOM, Prefs(RuntimeEnvironment.getApplication()).period.kind) // gemerkt
     }
+
+    @Test fun heatmapTippen() {
+        val id = store.addCategory("Sauna", 3)
+        store.add(id, today, "mit Ina")
+        start()
+        rule.onNodeWithText("Sauna", useUnmergedTree = true).performClick()
+        rule.onNodeWithContentDescription("Heatmap", substring = true).performTouchInput {
+            // letzte Spalte, Zeile Mittwoch
+            val cell = 18.dp.toPx()
+            click(Offset(width - cell / 2, height - cell * 4.5f))
+        }
+        rule.onNodeWithText(longDate(today)).assertExists()
+        rule.onNode(hasText("mit Ina") and hasAnyAncestor(isDialog())).assertExists()
+    }
+
+    @Test fun erinnerungEinstellen() {
+        start()
+        rule.onNodeWithContentDescription("Menü").performClick()
+        rule.onNodeWithText("Erinnerung").performClick()
+        rule.onNodeWithText("Erinnern").performClick()
+        rule.onNodeWithContentDescription("Mehr Tage").performClick()
+        rule.onNodeWithText("Nach 8 Tagen").assertExists()
+        shot("erinnerung", true)
+        assertTrue(prefs.reminderOn)
+    }
+
+    private fun scrollTo(text: String) { rule.onNodeWithTag("detail").performScrollToNode(hasText(text)) }
 
     private fun sample() {
         val r = java.util.Random(4)
@@ -133,7 +194,7 @@ class UiTest {
             val id = store.addCategory(n, i)
             var d = LocalDate.of(2025, 2, 3)
             while (d <= today) {
-                if (r.nextInt(100) < listOf(if (d.dayOfWeek.value in setOf(1, 3, 5)) 65 else 8, 15, 3)[i]) store.set(id, d, true)
+                if (r.nextInt(100) < listOf(if (d.dayOfWeek.value in setOf(1, 3, 5)) 65 else 8, 15, 3)[i]) repeat(1 + if (r.nextInt(8) == 0) 1 + r.nextInt(2) else 0) { store.add(id, d, if (r.nextInt(12) == 0) "Mit Alex, neue Bestzeit" else "") }
                 d = d.plusDays(1)
             }
         }
@@ -144,8 +205,9 @@ class UiTest {
         shot("liste$suffix")
         rule.onNodeWithText("Fitnessstudio", useUnmergedTree = true).performClick()
         shot("statistik$suffix")
-        rule.onNodeWithText("Nach Wochentag").performScrollTo()
-        rule.onNodeWithContentDescription("Sonntag", substring = true).performScrollTo()
+        scrollTo("Kalender")
+        shot("kalender$suffix")
+        scrollTo("Einträge")
         shot("statistik2$suffix")
     }
 

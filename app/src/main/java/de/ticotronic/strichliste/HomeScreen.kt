@@ -1,8 +1,14 @@
 package de.ticotronic.strichliste
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,9 +31,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -37,13 +45,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SelectableDates
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,33 +58,36 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
 import java.time.LocalDate
-
-private const val DAY_MS = 86_400_000L
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
-    store: Store, today: LocalDate, snackbar: SnackbarHostState,
-    setEntry: SetEntry, notify: (String) -> Unit, onOpen: (Long) -> Unit,
+    store: Store, prefs: Prefs, today: LocalDate, snackbar: SnackbarHostState,
+    actions: Actions, onOpen: (Long) -> Unit,
 ) {
     val resolver = LocalContext.current.contentResolver
     var creating by rememberSaveable { mutableStateOf(false) }
     var pickingFor by rememberSaveable { mutableStateOf<Long?>(null) }
+    var reminder by rememberSaveable { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
 
     val exporter = rememberLauncherForActivityResult(CreateDocument("application/json")) { uri ->
-        if (uri != null) notify(
+        if (uri != null) actions.notify(
             runCatching {
                 resolver.openOutputStream(uri, "wt")!!.use { it.write(store.export().toByteArray()) }
             }.fold({ "Sicherung gespeichert" }, { "Sicherung konnte nicht gespeichert werden" })
         )
     }
     val importer = rememberLauncherForActivityResult(OpenDocument()) { uri ->
-        if (uri != null) notify(
+        if (uri != null) actions.notify(
             runCatching { store.import(resolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }) }
                 .fold({ "Import fertig, neue Einträge: $it" }, { "Das ist keine gültige Strichliste-Sicherung" })
         )
@@ -90,6 +98,7 @@ fun HomeScreen(
             TopAppBar({ Text("Strichliste") }, actions = {
                 IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Menü") }
                 DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem({ Text("Erinnerung") }, { menu = false; reminder = true })
                     DropdownMenuItem({ Text("Sicherung speichern") }, {
                         menu = false; exporter.launch("strichliste-$today.json")
                     }, enabled = store.categories.isNotEmpty())
@@ -99,7 +108,7 @@ fun HomeScreen(
                 }
             })
         },
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { Messages(snackbar) },
         floatingActionButton = {
             ExtendedFloatingActionButton({ creating = true }) {
                 Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp)); Text("Kategorie")
@@ -123,7 +132,7 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(store.categories, key = { it.id }) { c ->
-                CategoryCard(c, store.days(c.id), today, setEntry, { pickingFor = c.id }, { onOpen(c.id) })
+                CategoryCard(c, store.of(c.id), today, actions, { pickingFor = c.id }, { onOpen(c.id) })
             }
         }
     }
@@ -137,34 +146,22 @@ fun HomeScreen(
     }
 
     store.categories.find { it.id == pickingFor }?.let { c ->
-        val last = today.toEpochDay() * DAY_MS
-        val state = rememberDatePickerState(
-            initialSelectedDateMillis = last - 2 * DAY_MS,
-            yearRange = 2000..today.year,
-            selectableDates = object : SelectableDates {
-                override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= last
-                override fun isSelectableYear(year: Int) = year <= today.year
-            },
-        )
-        DatePickerDialog(
-            { pickingFor = null },
-            confirmButton = {
-                TextButton({
-                    pickingFor = null
-                    state.selectedDateMillis?.let { setEntry(c, LocalDate.ofEpochDay(it / DAY_MS), true) }
-                }, enabled = state.selectedDateMillis != null) { Text("Eintragen") }
-            },
-            dismissButton = { TextButton({ pickingFor = null }) { Text("Abbrechen") } },
-        ) { DatePicker(state, title = { Text(c.name, Modifier.padding(start = 24.dp, top = 16.dp)) }) }
+        PastDatePicker(c.name, today.minusDays(2), today, "Eintragen", { pickingFor = null }) {
+            pickingFor = null
+            actions.add(c, it)
+        }
     }
+
+    if (reminder) ReminderDialog(prefs) { reminder = false }
 }
 
 @Composable
 private fun CategoryCard(
-    c: Category, days: Set<LocalDate>, today: LocalDate,
-    setEntry: SetEntry, onPick: () -> Unit, onOpen: () -> Unit,
+    c: Category, entries: List<Entry>, today: LocalDate,
+    actions: Actions, onPick: () -> Unit, onOpen: () -> Unit,
 ) {
     val yesterday = today.minusDays(1)
+    val span = Period().span(null, today)
     Card(onOpen, Modifier.fillMaxWidth()) {
         Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -172,27 +169,75 @@ private fun CategoryCard(
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text(c.name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(
-                        days.maxOrNull()?.let { "Zuletzt ${ago(it, today)}" } ?: "Noch kein Eintrag",
+                        entries.lastOrNull()?.let { "Zuletzt ${ago(it.day, today)}" } ?: "Noch kein Eintrag",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Text("${days.count { it.year == today.year }}×", style = MaterialTheme.typography.headlineMedium)
-                    Text("in ${today.year}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${entries.count { it.day in span }}×", style = MaterialTheme.typography.headlineMedium)
+                    Text("12 Monate", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             Spacer(Modifier.height(4.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DayChip("Heute", today in days) { setEntry(c, today, today !in days) }
-                DayChip("Gestern", yesterday in days) { setEntry(c, yesterday, yesterday !in days) }
+                DayChip("Heute", entries.count { it.day == today }) { actions.add(c, today) }
+                DayChip("Gestern", entries.count { it.day == yesterday }) { actions.add(c, yesterday) }
                 FilterChip(false, onPick, { Text("Datum") }, leadingIcon = { Icon(Icons.Default.DateRange, null, Modifier.size(18.dp)) })
             }
         }
     }
 }
 
+/** Jeder Tipp trägt einen weiteren Eintrag ein; ab zweien zeigt der Knopf die Anzahl. */
 @Composable
-private fun DayChip(label: String, on: Boolean, onClick: () -> Unit) = FilterChip(
-    on, onClick, { Text(label) },
-    leadingIcon = { Icon(if (on) Icons.Default.Check else Icons.Default.Add, null, Modifier.size(18.dp)) },
+private fun DayChip(label: String, count: Int, onClick: () -> Unit) = FilterChip(
+    count > 0, onClick, { Text(if (count > 1) "$label $count×" else label) },
+    leadingIcon = { Icon(if (count > 0) Icons.Default.Check else Icons.Default.Add, null, Modifier.size(18.dp)) },
 )
+
+@Composable
+private fun ReminderDialog(prefs: Prefs, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    fun allowed() = NotificationManagerCompat.from(context).areNotificationsEnabled()
+    var permitted by remember { mutableStateOf(allowed()) }
+    fun change(block: () -> Unit) { block(); Reminder.schedule(context, prefs) }
+    val ask = rememberLauncherForActivityResult(RequestPermission()) { permitted = allowed() }
+    val settings = rememberLauncherForActivityResult(StartActivityForResult()) { permitted = allowed() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Erinnerung") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Meldet sich gegen 19 Uhr, wenn du länger in keiner Kategorie etwas eingetragen hast.")
+                Row(
+                    Modifier.fillMaxWidth().toggleable(prefs.reminderOn, role = Role.Switch) { on ->
+                        change { prefs.reminderOn = on }
+                        if (on && !permitted && Build.VERSION.SDK_INT >= 33) ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Erinnern", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Switch(prefs.reminderOn, null)
+                }
+                if (prefs.reminderOn) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Nach ${daysDative(prefs.reminderDays)}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        FilledTonalIconButton({ change { prefs.reminderDays-- } }, enabled = prefs.reminderDays > 1) {
+                            Text("−", Modifier.semantics { contentDescription = "Weniger Tage" }, style = MaterialTheme.typography.titleLarge)
+                        }
+                        FilledTonalIconButton({ change { prefs.reminderDays++ } }, enabled = prefs.reminderDays < 90) {
+                            Icon(Icons.Default.Add, "Mehr Tage")
+                        }
+                    }
+                    if (!permitted) {
+                        Text("Benachrichtigungen sind für die App gesperrt, es kommt also keine Erinnerung.", color = MaterialTheme.colorScheme.error)
+                        TextButton({
+                            settings.launch(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                        }) { Text("In den Einstellungen erlauben") }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onDismiss) { Text("Fertig") } },
+    )
+}

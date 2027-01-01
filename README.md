@@ -17,15 +17,25 @@ Die APK hängt an jedem [Release](https://github.com/Ticotronic/strichliste/rele
     ./gradlew :app:testDebugUnitTest   # Tests, Screenshots in app/build/shots
     ./gradlew :app:assembleRelease     # signierte APK
 
-- `Stats.kt`: Auswertung (reine Logik)
+- `Stats.kt`: Zeiträume und Auswertung (reine Logik)
 - `Store.kt`: Datenbank, Sicherung (JSON)
+- `Reminder.kt`, `Prefs.kt`: Erinnerung und Einstellungen
 - `HomeScreen.kt`, `DetailScreen.kt`: Oberfläche
 
 ## Neue Version veröffentlichen
 
-1. In `app/build.gradle.kts` `versionCode` erhöhen und `versionName` setzen, z. B. `1.1`
-2. `./gradlew :app:assembleRelease`
-3. GitHub-Release mit dem Tag `v1.1` anlegen und die APK aus `app/build/outputs/apk/release` anhängen
+1. In `app/build.gradle.kts` `versionCode` erhöhen und `versionName` setzen, z. B. `1.2`
+2. Nach `main` pushen
+3. Auf GitHub unter Actions > Release auf „Run workflow“ tippen. Alternativ einen Tag `v1.2` pushen.
 
-Zum Signieren müssen `strichliste.jks` und `keystore.properties` im Projektordner liegen. Sie gehören nicht ins
-Repository. Android nimmt Updates nur mit demselben Schlüssel an.
+Der Workflow testet, baut, signiert und legt das Release mit der APK an. Obtainium findet es dann von selbst.
+
+### Einmalig: Signaturschlüssel hinterlegen
+
+`strichliste.jks` und `keystore.properties` gehören nicht ins Repository (stehen in `.gitignore`). Im Ordner mit
+beiden Dateien ausführen:
+
+    base64 -w0 strichliste.jks | gh secret set KEYSTORE_BASE64 -R Ticotronic/strichliste
+    sed -n 's/^password=//p' keystore.properties | tr -d '\n' | gh secret set KEYSTORE_PASSWORD -R Ticotronic/strichliste
+
+Android nimmt Updates nur mit demselben Schlüssel an, deshalb zusätzlich sicher aufbewahren.

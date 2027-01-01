@@ -1,0 +1,76 @@
+name: Release
+
+# Start per Knopf (Actions > Release > Run workflow) oder durch einen Tag wie v1.1.
+# Die Version kommt aus app/build.gradle.kts.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency: release
+
+env:
+  # Nur mit diesem Zertifikat lassen sich bestehende Installationen aktualisieren.
+  CERT_SHA256: a54907358ac7225d8382e5226157b45e0896376c40f81965890afa5a80a547c9
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Version prüfen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          test -n "$version"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME passt nicht zu versionName $version"; exit 1
+          fi
+          if gh release view "v$version" --json assets --jq '.assets[].name' 2>/dev/null | grep -q '\.apk$'; then
+            echo "::error::v$version ist schon veröffentlicht. Erst versionCode und versionName erhöhen."; exit 1
+          fi
+
+      - name: Signaturschlüssel bereitstellen
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Die Secrets KEYSTORE_BASE64 und KEYSTORE_PASSWORD fehlen (siehe README)."; exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > strichliste.jks
+          printf 'storeFile=strichliste.jks\nalias=strichliste\npassword=%s\n' "$KEYSTORE_PASSWORD" > keystore.properties
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Testen und bauen
+        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease
+
+      - name: Signatur prüfen
+        run: |
+          mv app/build/outputs/apk/release/app-release.apk "Strichliste-$VERSION.apk"
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/apksigner" verify --print-certs "Strichliste-$VERSION.apk" | tee certs.txt
+          grep -q "$CERT_SHA256" certs.txt
+
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            gh release upload "v$VERSION" "Strichliste-$VERSION.apk"
+          else
+            gh release create "v$VERSION" "Strichliste-$VERSION.apk" --target "$GITHUB_SHA" \
+              --title "Strichliste $VERSION" --generate-notes
+          fi

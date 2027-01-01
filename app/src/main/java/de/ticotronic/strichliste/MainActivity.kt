@@ -9,9 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -31,18 +29,29 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 class App : Application() {
-    val store by lazy { Store(this) }
+    val prefs by lazy { Prefs(this) }
+    val store by lazy {
+        Store(this).apply {
+            onTracked = {
+                prefs.lastTracked = LocalDate.now()
+                Reminder.clear(this@App)
+                Reminder.schedule(this@App, prefs)
+            }
+        }
+    }
 }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        val app = application as App
+        Reminder.schedule(app, app.prefs)
         setContent {
             // Datum mitlaufen lassen, damit "Heute" auch nach Mitternacht stimmt.
             var today by remember { mutableStateOf(LocalDate.now()) }
             LaunchedEffect(Unit) { while (true) { today = LocalDate.now(); delay(5_000) } }
-            AppTheme { Root((application as App).store, today) }
+            AppTheme { Root(app.store, app.prefs, today) }
         }
     }
 }
@@ -59,39 +68,57 @@ fun AppTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = scheme, content = content)
 }
 
-/** Trägt ein oder aus und bietet immer "Rückgängig" an. */
-typealias SetEntry = (Category, LocalDate, Boolean) -> Unit
+/** Aktionen auf Einträgen, die Liste und Statistik gemeinsam nutzen. */
+class Actions(
+    /** Trägt sofort ein und bietet danach "Notiz" und "Rückgängig" an. */
+    val add: (Category, LocalDate) -> Unit,
+    /** Öffnet den Dialog für Datum, Notiz und Löschen. */
+    val edit: (Entry) -> Unit,
+    val notify: (String) -> Unit,
+)
 
 @Composable
-fun Root(store: Store, today: LocalDate) {
+fun Root(store: Store, prefs: Prefs, today: LocalDate) {
     var openId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editId by rememberSaveable { mutableStateOf<Long?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    fun notify(text: String, undo: (() -> Unit)? = null) {
+    fun show(v: Message) {
         snackbar.currentSnackbarData?.dismiss()
-        scope.launch {
-            val r = snackbar.showSnackbar(text, if (undo != null) "Rückgängig" else null, duration = SnackbarDuration.Short)
-            if (r == SnackbarResult.ActionPerformed) undo?.invoke()
-        }
+        scope.launch { snackbar.showSnackbar(v) }
     }
 
-    val setEntry: SetEntry = { c, day, present ->
-        if ((day in store.days(c.id)) == present) {
-            notify("${c.name}: ${longDate(day)} ist schon eingetragen")
-        } else {
-            store.set(c.id, day, present)
-            notify("${c.name}: ${longDate(day)} ${if (present) "eingetragen" else "entfernt"}") {
-                store.set(c.id, day, !present)
-            }
-        }
-    }
+    val actions = Actions(
+        add = { c, day ->
+            val e = store.add(c.id, day)
+            show(Message("${c.name}: ${longDate(day)} eingetragen", listOf(
+                "Notiz" to { editId = e.id },
+                "Rückgängig" to { store.entry(e.id)?.let(store::delete) },
+            )))
+        },
+        edit = { editId = it.id },
+        notify = { show(Message(it)) },
+    )
 
     val open = store.categories.find { it.id == openId }
     if (open == null) {
-        HomeScreen(store, today, snackbar, setEntry, { notify(it) }, onOpen = { openId = it })
+        HomeScreen(store, prefs, today, snackbar, actions, onOpen = { openId = it })
     } else {
         BackHandler { openId = null }
-        DetailScreen(store, open, today, snackbar, setEntry, onBack = { openId = null })
+        DetailScreen(store, prefs, open, today, snackbar, actions, onBack = { openId = null })
+    }
+
+    editId?.let(store::entry)?.let { e ->
+        EntryDialog(
+            e, store.categories.first { it.id == e.categoryId }.name, today,
+            onDismiss = { editId = null },
+            onSave = { store.update(it); editId = null },
+            onDelete = {
+                store.delete(e)
+                editId = null
+                show(Message("Eintrag vom ${longDate(e.day)} gelöscht", listOf("Rückgängig" to { store.restore(e) })))
+            },
+        )
     }
 }

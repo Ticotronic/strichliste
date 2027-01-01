@@ -15,6 +15,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarVisuals
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -59,12 +72,16 @@ fun onColor(c: Color): Color = if (c.luminance() > 0.18f) Color.Black else Color
 private val longFormat = DateTimeFormatter.ofPattern("EEE, d. MMMM yyyy", Locale.GERMAN)
 fun longDate(d: LocalDate): String = d.format(longFormat)
 
+private val shortFormat = DateTimeFormatter.ofPattern("dd.MM.yyyy", Locale.GERMAN)
+fun shortDate(d: LocalDate): String = d.format(shortFormat)
+
 fun ago(day: LocalDate, today: LocalDate): String = when (val n = today.toEpochDay() - day.toEpochDay()) {
     0L -> "heute"
     1L -> "gestern"
     else -> "vor $n Tagen"
 }
 
+fun daysDative(n: Int) = if (n == 1) "1 Tag" else "$n Tagen"
 fun daysText(n: Int) = if (n == 1) "1 Tag" else "$n Tage"
 
 @Composable
@@ -116,4 +133,83 @@ private fun ColorChoice(index: Int, selected: Boolean, onClick: () -> Unit) {
             .padding(6.dp).background(c, CircleShape),
         Alignment.Center,
     ) { if (selected) Icon(Icons.Default.Check, null, tint = onColor(c)) }
+}
+
+/** Meldung mit beliebig vielen Knöpfen (das normale Snackbar-Objekt kann nur einen). */
+class Message(override val message: String, val buttons: List<Pair<String, () -> Unit>> = emptyList()) : SnackbarVisuals {
+    override val actionLabel: String? = null
+    override val withDismissAction = false
+    override val duration = if (buttons.isEmpty()) SnackbarDuration.Short else SnackbarDuration.Long
+}
+
+@Composable
+fun Messages(state: SnackbarHostState) = SnackbarHost(state) { data ->
+    val buttons = (data.visuals as? Message)?.buttons.orEmpty()
+    Snackbar(
+        Modifier.padding(12.dp),
+        action = if (buttons.isEmpty()) null else ({
+            Row {
+                for ((label, onClick) in buttons) TextButton({ data.dismiss(); onClick() }) {
+                    Text(label, color = MaterialTheme.colorScheme.inversePrimary)
+                }
+            }
+        }),
+        actionOnNewLine = buttons.size > 1,
+    ) { Text(data.visuals.message) }
+}
+
+private const val DAY_MS = 86_400_000L
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PastDatePicker(title: String, initial: LocalDate, today: LocalDate, confirm: String, onDismiss: () -> Unit, onPick: (LocalDate) -> Unit) {
+    val last = today.toEpochDay() * DAY_MS
+    val state = rememberDatePickerState(
+        initialSelectedDateMillis = initial.toEpochDay() * DAY_MS,
+        yearRange = 2000..today.year,
+        selectableDates = object : SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= last
+            override fun isSelectableYear(year: Int) = year <= today.year
+        },
+    )
+    DatePickerDialog(
+        onDismiss,
+        confirmButton = {
+            TextButton({ state.selectedDateMillis?.let { onPick(LocalDate.ofEpochDay(it / DAY_MS)) } }, enabled = state.selectedDateMillis != null) {
+                Text(confirm)
+            }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("Abbrechen") } },
+    ) { DatePicker(state, title = { Text(title, Modifier.padding(start = 24.dp, top = 16.dp)) }) }
+}
+
+@Composable
+fun EntryDialog(
+    entry: Entry, category: String, today: LocalDate,
+    onDismiss: () -> Unit, onSave: (Entry) -> Unit, onDelete: () -> Unit,
+) {
+    var note by rememberSaveable(entry.id) { mutableStateOf(entry.note) }
+    var day by rememberSaveable(entry.id) { mutableLongStateOf(entry.day.toEpochDay()) }
+    var picking by rememberSaveable { mutableStateOf(false) }
+    val date = LocalDate.ofEpochDay(day)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(category) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton({ picking = true }, Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.DateRange, "Datum ändern")
+                    Text(longDate(date), Modifier.padding(start = 8.dp))
+                }
+                OutlinedTextField(
+                    note, { note = it }, Modifier.fillMaxWidth(), label = { Text("Notiz") }, minLines = 2, maxLines = 6,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                )
+                TextButton(onDelete) { Text("Eintrag löschen", color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = { TextButton({ onSave(entry.copy(day = date, note = note.trim())) }) { Text("Speichern") } },
+        dismissButton = { TextButton(onDismiss) { Text("Abbrechen") } },
+    )
+    if (picking) PastDatePicker(category, date, today, "Übernehmen", { picking = false }) { day = it.toEpochDay(); picking = false }
 }
