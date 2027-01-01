@@ -140,9 +140,9 @@ fun HomeScreen(
     if (creating) {
         val used = store.categories.map { it.color }
         CategoryDialog(
-            "Neue Kategorie", "", (0..7).minBy { i -> used.count { it == i } }, store.categories.map { it.name },
+            "Neue Kategorie", "", (0..7).minBy { i -> used.count { it == i } }, null, store.categories.map { it.name },
             { creating = false },
-        ) { name, color -> store.addCategory(name, color); creating = false }
+        ) { name, color, goal -> store.addCategory(name, color, goal); creating = false }
     }
 
     store.categories.find { it.id == pickingFor }?.let { c ->
@@ -177,6 +177,9 @@ private fun CategoryCard(
                     Text("${entries.count { it.day in span }}×", style = MaterialTheme.typography.headlineMedium)
                     Text("12 Monate", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+            }
+            c.goal?.takeIf { !it.atMost }?.let { g ->
+                GoalBar(g, entries.map { it.day }, today, categoryColor(c.color), Modifier.padding(top = 12.dp))
             }
             Spacer(Modifier.height(4.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

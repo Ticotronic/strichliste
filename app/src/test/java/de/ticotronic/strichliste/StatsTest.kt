@@ -88,4 +88,36 @@ class StatsTest {
         assertEquals(at("2026-05-20T19:00"), nextAlarm(due, at("2026-05-20T10:00")))
         assertEquals(at("2026-05-21T19:00"), nextAlarm(due, at("2026-05-20T19:00")))
     }
+
+    private fun week(n: Int) = Goal(n, GoalUnit.WEEK)
+
+    @Test fun zielAbschnitte() {
+        assertEquals(Span(d("2026-12-28"), d("2027-01-03")), GoalUnit.WEEK.around(d("2027-01-01")))
+        assertEquals(Span(d("2028-02-01"), d("2028-02-29")), GoalUnit.MONTH.around(d("2028-02-10")))
+        assertEquals(Span(d("2026-01-01"), d("2026-12-31")), GoalUnit.YEAR.around(d("2026-12-31")))
+    }
+
+    @Test fun zielFortschritt() {
+        // Woche über den Jahreswechsel, doppelter Tag zählt doppelt
+        val p = goalProgress(days("2026-12-27", "2026-12-28", "2027-01-01", "2027-01-01"), week(4), d("2027-01-01"))
+        assertEquals(3, p.done); assertEquals(false, p.reached)
+        assertEquals(true, goalProgress(days("2026-12-28", "2027-01-01"), week(2), d("2027-01-01")).reached)
+        // 100 im Jahr: am 1. Juli sind 181 von 365 Tagen vorbei, also 49 erwartet
+        val y = Goal(100, GoalUnit.YEAR)
+        assertEquals(49, goalProgress(emptyList(), y, d("2026-07-01")).behind)
+        assertEquals(0, goalProgress(emptyList(), y, d("2026-01-01")).behind)
+        assertEquals(0, goalProgress(List(60) { d("2026-02-01") }, y, d("2026-07-01")).behind)
+    }
+
+    @Test fun zielRueckblick() {
+        // Erster Eintrag Mi 7.10.: diese Woche ist angebrochen. Voll zählen 12.–18. und 19.–25., die laufende nicht.
+        val all = days("2026-10-07", "2026-10-12", "2026-10-13", "2026-10-20", "2026-10-26", "2026-10-27")
+        val span = Span(d("2025-10-29"), d("2026-10-28"))
+        assertEquals(1 to 2, goalHistory(all, week(2), span, d("2026-10-28")))
+        assertEquals(2 to 2, goalHistory(all, week(1), span, d("2026-10-28")))
+        assertNull(goalHistory(all, Goal(1, GoalUnit.MONTH), span, d("2026-10-28")))
+        assertNull(goalHistory(emptyList(), week(1), span, d("2026-10-28")))
+        // Woche endet heute (Sonntag): noch nicht abgeschlossen
+        assertEquals(1 to 1, goalHistory(all, week(2), Span(d("2026-01-01"), d("2026-10-25")), d("2026-10-25")))
+    }
 }

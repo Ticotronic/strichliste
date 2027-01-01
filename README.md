@@ -1,6 +1,6 @@
 # Strichliste
 
-Android-App zum Zählen selbst definierter Ereignisse übers Jahr. Kotlin, Jetpack Compose, SQLite, keine Internetberechtigung.
+Android-App zum Zählen selbst definierter Ereignisse, mit Zielen, Statistik und Widget. Kotlin, Jetpack Compose, SQLite, keine Internetberechtigung.
 
 ## Installieren mit Obtainium
 
@@ -20,6 +20,7 @@ Die APK hängt an jedem [Release](https://github.com/Ticotronic/strichliste/rele
 - `Stats.kt`: Zeiträume und Auswertung (reine Logik)
 - `Store.kt`: Datenbank, Sicherung (JSON)
 - `Reminder.kt`, `Prefs.kt`: Erinnerung und Einstellungen
+- `Widget.kt`: Startbildschirm-Widget
 - `HomeScreen.kt`, `DetailScreen.kt`: Oberfläche
 
 ## Neue Version veröffentlichen

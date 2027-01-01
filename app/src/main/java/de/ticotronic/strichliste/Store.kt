@@ -12,20 +12,28 @@ import org.json.JSONObject
 import java.time.LocalDate
 import java.util.UUID
 
-data class Category(val id: Long, val uid: String, val name: String, val color: Int)
+data class Category(val id: Long, val uid: String, val name: String, val color: Int, val goal: Goal? = null)
 
 /** [uid] bleibt über Sicherung und Wiederherstellung gleich und erkennt so doppelte Einträge. */
 data class Entry(val id: Long, val uid: String, val categoryId: Long, val day: LocalDate, val note: String)
 
 private fun newUid() = UUID.randomUUID().toString()
 
-private class Db(context: Context) : SQLiteOpenHelper(context, "strichliste.db", null, 2) {
+private class Db(context: Context) : SQLiteOpenHelper(context, "strichliste.db", null, 3) {
     override fun onConfigure(db: SQLiteDatabase) = db.setForeignKeyConstraintsEnabled(true)
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE category(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, color INTEGER NOT NULL, uid TEXT NOT NULL DEFAULT '')")
+        addGoal(db)
         db.execSQL("CREATE UNIQUE INDEX category_uid ON category(uid)")
         createEntry(db)
+    }
+
+    /** goal_count 0 = kein Ziel. */
+    private fun addGoal(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE category ADD COLUMN goal_count INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE category ADD COLUMN goal_unit TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE category ADD COLUMN goal_at_most INTEGER NOT NULL DEFAULT 0")
     }
 
     private fun createEntry(db: SQLiteDatabase) {
@@ -53,6 +61,7 @@ private class Db(context: Context) : SQLiteOpenHelper(context, "strichliste.db",
             }
             db.execSQL("DROP TABLE entry_v1")
         }
+        if (old < 3) addGoal(db) // 1.2
     }
 }
 
@@ -70,19 +79,22 @@ class Store(context: Context) {
     /** Wird nach jedem neuen Eintrag gerufen (nicht beim Import). */
     var onTracked: () -> Unit = {}
 
+    /** Wird nach jeder Änderung an Kategorien oder Einträgen gerufen. */
+    var onChanged: () -> Unit = {}
+
     init { reload() }
 
     fun of(categoryId: Long): List<Entry> = entries[categoryId].orEmpty()
     fun entry(id: Long): Entry? = entries.values.firstNotNullOfOrNull { l -> l.find { it.id == id } }
 
-    fun addCategory(name: String, color: Int): Long {
-        val id = insertCategory(newUid(), name, color)
+    fun addCategory(name: String, color: Int, goal: Goal? = null): Long {
+        val id = insertCategory(newUid(), name, color, goal)
         reload()
         return id
     }
 
     fun updateCategory(c: Category) {
-        db.update("category", ContentValues().apply { put("name", c.name); put("color", c.color) }, "id=?", arrayOf("${c.id}"))
+        db.update("category", categoryValues(c.name, c.color, c.goal), "id=?", arrayOf("${c.id}"))
         reload()
     }
 
@@ -117,6 +129,7 @@ class Store(context: Context) {
 
     private fun setList(categoryId: Long, list: List<Entry>) {
         entries = entries + (categoryId to list.sortedWith(compareBy({ it.day }, { it.id })))
+        onChanged()
     }
 
     fun export(): String {
@@ -126,7 +139,9 @@ class Store(context: Context) {
             for (e in of(c.id)) list.put(
                 JSONObject().put("uid", e.uid).put("day", e.day.toString()).apply { if (e.note.isNotEmpty()) put("note", e.note) }
             )
-            cats.put(JSONObject().put("uid", c.uid).put("name", c.name).put("color", c.color).put("entries", list))
+            cats.put(JSONObject().put("uid", c.uid).put("name", c.name).put("color", c.color).put("entries", list).apply {
+                c.goal?.let { put("goal", JSONObject().put("count", it.count).put("unit", it.unit.name).put("atMost", it.atMost)) }
+            })
         }
         return JSONObject().put("format", "strichliste").put("version", 2).put("categories", cats).toString(2)
     }
@@ -147,7 +162,7 @@ class Store(context: Context) {
             for (c in root.getJSONArray("categories").objects()) {
                 val uid = c.optString("uid").ifEmpty { newUid() }
                 val name = c.getString("name")
-                val id = byUid[uid] ?: byName.getOrPut(name.lowercase()) { insertCategory(uid, name, c.getInt("color")) }
+                val id = byUid[uid] ?: byName.getOrPut(name.lowercase()) { insertCategory(uid, name, c.getInt("color"), c.optJSONObject("goal")?.let(::readGoal)) }
                 if (c.has("entries")) {
                     for (e in c.getJSONArray("entries").objects()) if (uids.add(e.getString("uid"))) {
                         insertEntry(e.getString("uid"), id, LocalDate.parse(e.getString("day")), e.optString("note"))
@@ -172,9 +187,21 @@ class Store(context: Context) {
 
     private fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
 
-    private fun insertCategory(uid: String, name: String, color: Int) = db.insertOrThrow(
-        "category", null, ContentValues().apply { put("uid", uid); put("name", name); put("color", color) }
-    )
+    /** Ein unbekanntes Ziel aus einer neueren Version soll den Import nicht verhindern. */
+    private fun readGoal(o: JSONObject): Goal? = runCatching {
+        Goal(o.getInt("count"), GoalUnit.valueOf(o.getString("unit")), o.optBoolean("atMost")).also { require(it.count > 0) }
+    }.getOrNull()
+
+    private fun categoryValues(name: String, color: Int, goal: Goal?) = ContentValues().apply {
+        put("name", name)
+        put("color", color)
+        put("goal_count", goal?.count ?: 0)
+        put("goal_unit", goal?.unit?.name ?: "")
+        put("goal_at_most", if (goal?.atMost == true) 1 else 0)
+    }
+
+    private fun insertCategory(uid: String, name: String, color: Int, goal: Goal?) =
+        db.insertOrThrow("category", null, categoryValues(name, color, goal).apply { put("uid", uid) })
 
     private fun insertEntry(uid: String, categoryId: Long, day: LocalDate, note: String) = db.insertOrThrow(
         "entry", null,
@@ -182,8 +209,13 @@ class Store(context: Context) {
     )
 
     private fun reload() {
-        categories = db.rawQuery("SELECT id, uid, name, color FROM category ORDER BY id", null).use { c ->
-            buildList { while (c.moveToNext()) add(Category(c.getLong(0), c.getString(1), c.getString(2), c.getInt(3))) }
+        categories = db.rawQuery("SELECT id, uid, name, color, goal_count, goal_unit, goal_at_most FROM category ORDER BY id", null).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    val goal = if (c.getInt(4) > 0) Goal(c.getInt(4), GoalUnit.valueOf(c.getString(5)), c.getInt(6) == 1) else null
+                    add(Category(c.getLong(0), c.getString(1), c.getString(2), c.getInt(3), goal))
+                }
+            }
         }
         entries = db.rawQuery("SELECT id, uid, category_id, day, note FROM entry ORDER BY day, id", null).use { c ->
             buildList {
@@ -192,5 +224,6 @@ class Store(context: Context) {
                 )
             }
         }.groupBy { it.categoryId }
+        onChanged()
     }
 }

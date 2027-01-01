@@ -1,1 +1,9 @@
-<resources><string name="app_name">Strichliste</string></resources>
+<resources>
+    <string name="app_name">Strichliste</string>
+    <string name="widget_description">Kategorien mit einem Tipp für heute eintragen</string>
+    <string name="widget_empty">Lege in der App eine Kategorie an</string>
+    <string name="widget_sample">Fitnessstudio</string>
+    <string name="widget_sample_state">Zuletzt gestern</string>
+    <string name="plus">+</string>
+    <string name="minus">−</string>
+</resources>

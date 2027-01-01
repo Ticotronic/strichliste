@@ -132,4 +132,73 @@ class StoreTest {
         assertEquals("Seit 14 Tagen nichts getrackt", nm.allNotifications.single().extras.getCharSequence("android.title").toString())
         assertEquals(1, alarms.scheduledAlarms.size)
     }
+
+    /** Exakt das Schema einer frisch installierten 1.1. */
+    @Test fun updateVon11BehaeltAlles() {
+        val db = context.openOrCreateDatabase("strichliste.db", Context.MODE_PRIVATE, null)
+        db.execSQL("CREATE TABLE category(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, color INTEGER NOT NULL, uid TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE UNIQUE INDEX category_uid ON category(uid)")
+        db.execSQL(
+            "CREATE TABLE entry(id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL UNIQUE, " +
+                "category_id INTEGER NOT NULL REFERENCES category(id) ON DELETE CASCADE, " +
+                "day INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '')"
+        )
+        db.execSQL("CREATE INDEX entry_category_day ON entry(category_id, day)")
+        db.execSQL("INSERT INTO category(id, name, color, uid) VALUES(1, 'Sauna', 4, 'k1')")
+        db.execSQL("INSERT INTO entry(uid, category_id, day, note) VALUES('e1', 1, ${day.toEpochDay()}, 'mit Aufguss'), ('e2', 1, ${day.toEpochDay()}, '')")
+        db.version = 2
+        db.close()
+
+        val s = Store(context)
+        assertEquals(Category(1, "k1", "Sauna", 4, null), s.categories.single())
+        assertEquals(listOf("e1" to "mit Aufguss", "e2" to ""), s.of(1).map { it.uid to it.note })
+        val goal = Goal(2, GoalUnit.WEEK)
+        s.updateCategory(s.categories.single().copy(goal = goal))
+        assertEquals(goal, Store(context).categories.single().goal)
+        s.updateCategory(s.categories.single().copy(goal = null))
+        assertEquals(null, Store(context).categories.single().goal)
+    }
+
+    @Test fun zieleInDerSicherung() {
+        val s = Store(context)
+        s.addCategory("A", 0, Goal(100, GoalUnit.YEAR))
+        s.addCategory("B", 0, Goal(2, GoalUnit.WEEK, atMost = true))
+        s.addCategory("C", 0)
+        val before = s.categories.map { it.name to it.goal }
+        val json = s.export()
+        for (c in s.categories) s.deleteCategory(c.id)
+        s.import(json)
+        assertEquals(before, s.categories.map { it.name to it.goal })
+        s.import("""{"format":"strichliste","version":2,"categories":[{"uid":"x","name":"D","color":1,"goal":{"count":1,"unit":"DECADE"},"entries":[]}]}""")
+        assertEquals(null, s.categories.last().goal)
+    }
+
+    @Test fun widgetTippen() {
+        val s = Store(context)
+        val id = s.addCategory("Sauna", 3)
+        Widget.tap(s, id, add = true, today = day)
+        Widget.tap(s, id, add = true, today = day)
+        assertEquals(2, s.of(id).size)
+        s.update(s.of(id).last().copy(note = "wichtig"))
+        Widget.tap(s, id, add = false, today = day)
+        Widget.tap(s, id, add = false, today = day) // nur noch der mit Notiz: bleibt
+        assertEquals(listOf("wichtig"), s.of(id).map { it.note })
+        Widget.tap(s, id, add = false, today = day.plusDays(1)) // gestrige Einträge bleiben
+        Widget.tap(s, 999, add = true, today = day)
+        assertEquals(1, s.entries.values.flatten().size)
+    }
+
+    /** Ganzer Weg mit platziertem Widget: zeichnen, Mitternachtswecker, Tipp über den Broadcast. */
+    @Test @Config(application = App::class) fun widgetImSystem() {
+        val app = context as App
+        val id = app.store.addCategory("Sauna", 3)
+        val manager = shadowOf(android.appwidget.AppWidgetManager.getInstance(app))
+        manager.createWidget(Widget::class.java, R.layout.widget)
+        Widget.updateAll(app, app.store)
+        val alarms = shadowOf(app.getSystemService(AlarmManager::class.java))
+        assertEquals(1, alarms.scheduledAlarms.size)
+        Widget().onReceive(app, android.content.Intent(Widget.ACTION_TAP).putExtra(Widget.EXTRA_CATEGORY, id).putExtra(Widget.EXTRA_ADD, true))
+        assertEquals(LocalDate.now(), app.store.of(id).single().day)
+        assertEquals(1, alarms.scheduledAlarms.size)
+    }
 }

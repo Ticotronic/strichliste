@@ -6,7 +6,13 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -53,6 +59,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -61,6 +68,9 @@ import java.util.Locale
 private val light = listOf(0xFF257DE0, 0xFFF47230, 0xFF00B894, 0xFFF2A600, 0xFFEE7FAC, 0xFF008A17, 0xFF6A4CE2, 0xFFEC4647)
 private val dark = listOf(0xFF338CED, 0xFFE76624, 0xFF00A888, 0xFFD28E05, 0xFFE24D8B, 0xFF0AAC23, 0xFF9887EF, 0xFFEB6263)
 private val colorNames = listOf("Blau", "Orange", "Türkis", "Gelb", "Pink", "Grün", "Violett", "Rot")
+
+/** Für das Widget, das nicht mit Compose gezeichnet wird. */
+fun categoryArgb(index: Int): Int = light[index.mod(light.size)].toInt()
 
 @Composable
 fun categoryColor(index: Int): Color =
@@ -86,11 +96,15 @@ fun daysText(n: Int) = if (n == 1) "1 Tag" else "$n Tage"
 
 @Composable
 fun CategoryDialog(
-    title: String, name: String, color: Int, taken: List<String>,
-    onDismiss: () -> Unit, onSave: (String, Int) -> Unit,
+    title: String, name: String, color: Int, goal: Goal?, taken: List<String>,
+    onDismiss: () -> Unit, onSave: (String, Int, Goal?) -> Unit,
 ) {
     var text by rememberSaveable { mutableStateOf(name) }
     var selected by rememberSaveable { mutableIntStateOf(color) }
+    var hasGoal by rememberSaveable { mutableStateOf(goal != null) }
+    var countText by rememberSaveable { mutableStateOf("${goal?.count ?: 2}") }
+    var unit by rememberSaveable { mutableStateOf(goal?.unit ?: GoalUnit.WEEK) }
+    val count = countText.toIntOrNull()?.takeIf { it in 1..9999 }
     val clean = text.trim()
     val duplicate = taken.any { it.equals(clean, ignoreCase = true) }
     val focus = remember { FocusRequester() }
@@ -99,7 +113,7 @@ fun CategoryDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(16.dp)) {
                 OutlinedTextField(
                     text, { text = it },
                     Modifier.fillMaxWidth().focusRequester(focus),
@@ -113,10 +127,31 @@ fun CategoryDialog(
                 for (row in 0..1) Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                     for (i in row * 4 until row * 4 + 4) ColorChoice(i, i == selected) { selected = i }
                 }
+                Column {
+                    Text("Ziel", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(!hasGoal, { hasGoal = false }, { Text("Kein Ziel") })
+                        FilterChip(hasGoal, { hasGoal = true }, { Text("Mindestens") })
+                    }
+                    if (hasGoal) {
+                        OutlinedTextField(
+                            countText, { countText = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
+                            label = { Text("Wie oft") }, suffix = { Text("×") }, singleLine = true, isError = count == null,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for ((u, label) in listOf(GoalUnit.WEEK to "pro Woche", GoalUnit.MONTH to "pro Monat", GoalUnit.YEAR to "pro Jahr"))
+                                FilterChip(unit == u, { unit = u }, { Text(label) })
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
-            TextButton({ onSave(clean, selected) }, enabled = clean.isNotEmpty() && !duplicate) { Text("Speichern") }
+            TextButton(
+                { onSave(clean, selected, if (hasGoal) Goal(count!!, unit) else null) },
+                enabled = clean.isNotEmpty() && !duplicate && (!hasGoal || count != null),
+            ) { Text("Speichern") }
         },
         dismissButton = { TextButton(onDismiss) { Text("Abbrechen") } },
     )
@@ -212,4 +247,30 @@ fun EntryDialog(
         dismissButton = { TextButton(onDismiss) { Text("Abbrechen") } },
     )
     if (picking) PastDatePicker(category, date, today, "Übernehmen", { picking = false }) { day = it.toEpochDay(); picking = false }
+}
+
+/** Fortschritt im laufenden Abschnitt: Balken plus Text, nie nur Farbe. */
+@Composable
+fun GoalBar(goal: Goal, days: List<LocalDate>, today: LocalDate, color: Color, modifier: Modifier = Modifier) {
+    val p = goalProgress(days, goal, today)
+    val whenText = when (goal.unit) { GoalUnit.WEEK -> "diese Woche"; GoalUnit.MONTH -> "diesen Monat"; GoalUnit.YEAR -> "dieses Jahr" }
+    val state = when {
+        p.reached -> "Ziel erreicht"
+        goal.unit == GoalUnit.WEEK -> "noch ${p.target - p.done}×"
+        p.behind > 0 -> "${p.behind}× hinter Plan"
+        else -> "im Plan"
+    }
+    Column(modifier.semantics(mergeDescendants = true) {}) {
+        val track = MaterialTheme.colorScheme.outlineVariant
+        // Wenige Schritte einzeln zeigen, viele als durchgehenden Balken.
+        if (p.target <= 10) Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            for (i in 1..p.target) Box(Modifier.weight(1f).height(6.dp).background(if (i <= p.done) color else track, RoundedCornerShape(3.dp)))
+        } else Box(Modifier.fillMaxWidth().height(6.dp).background(track, RoundedCornerShape(3.dp))) {
+            Box(Modifier.fillMaxWidth(minOf(1f, p.done / p.target.toFloat())).height(6.dp).background(color, RoundedCornerShape(3.dp)))
+        }
+        Text(
+            "${p.done} von ${p.target} $whenText · $state", Modifier.padding(top = 4.dp),
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }

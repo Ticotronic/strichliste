@@ -37,6 +37,7 @@ class App : Application() {
                 Reminder.clear(this@App)
                 Reminder.schedule(this@App, prefs)
             }
+            onChanged = { Widget.updateAll(this@App, this) }
         }
     }
 }

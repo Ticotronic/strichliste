@@ -13,6 +13,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -98,6 +102,13 @@ fun DetailScreen(
     val s = remember(days, period, today) { stats(days, span, period.previous(span), today) }
     val color = categoryColor(c.color)
 
+    // Zweite Kategorie in der Heatmap. Bei gleicher Farbe bekommt sie hier eine andere, sonst wäre sie nicht zu unterscheiden.
+    var otherId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val other = store.categories.find { it.id == otherId && it.id != c.id }
+    val otherEntries = other?.let { store.of(it.id) }.orEmpty()
+    val perDayOther = remember(otherEntries) { otherEntries.groupingBy { it.day }.eachCount() }
+    val otherColor = categoryColor(other?.let { if (it.color == c.color) c.color + 1 else it.color } ?: 0)
+
     val now = YearMonth.from(today)
     var monthText by rememberSaveable { mutableStateOf(YearMonth.from(days.lastOrNull() ?: today).toString()) }
     val month = YearMonth.parse(monthText)
@@ -153,7 +164,32 @@ fun DetailScreen(
                 }
             }
 
-            item { Section("Heatmap") { Heatmap(span, perDay, color) { dayOpen = it.toEpochDay() } } }
+            c.goal?.takeIf { !it.atMost }?.let { g ->
+                item {
+                    val (unit, units) = when (g.unit) {
+                        GoalUnit.WEEK -> "Woche" to "Wochen"
+                        GoalUnit.MONTH -> "Monat" to "Monaten"
+                        GoalUnit.YEAR -> "Jahr" to "Jahren"
+                    }
+                    Section("Ziel: mindestens ${g.count}× pro $unit") {
+                        GoalBar(g, days, today, color)
+                        goalHistory(days, g, span, today)?.let { (met, total) ->
+                            Text("Erreicht in $met von $total ${if (total == 1) unit else units}", Modifier.padding(top = 4.dp))
+                        }
+                    }
+                }
+            }
+
+            item {
+                Section("Heatmap") {
+                    Heatmap(span, perDay, color, other?.let { perDayOther }, otherColor) { dayOpen = it.toEpochDay() }
+                    if (store.categories.size > 1) OverlayPicker(c, color, other, otherColor, store.categories - c) { otherId = it }
+                    if (other != null) {
+                        val both = perDay.keys.count { it in span && it in perDayOther }
+                        Text("Beide am selben Tag: $both×", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
 
             item {
                 Section("Pro Monat") {
@@ -211,20 +247,27 @@ fun DetailScreen(
             title = { Text(longDate(day)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                    if (other != null) Text(c.name, style = MaterialTheme.typography.titleSmall)
                     if (ofDay.isEmpty()) Text("Kein Eintrag")
                     ofDay.forEachIndexed { i, e -> EntryRow(if (ofDay.size > 1) "${i + 1}. Eintrag" else "Eintrag", e.note) { dayOpen = null; actions.edit(e) } }
+                    if (other != null) {
+                        Text(other.name, style = MaterialTheme.typography.titleSmall)
+                        val ofOther = otherEntries.filter { it.day == day }
+                        if (ofOther.isEmpty()) Text("Kein Eintrag")
+                        ofOther.forEachIndexed { i, e -> EntryRow(if (ofOther.size > 1) "${i + 1}. Eintrag" else "Eintrag", e.note) { dayOpen = null; actions.edit(e) } }
+                    }
                 }
             },
             confirmButton = {
-                TextButton({ dayOpen = null; actions.add(c, day) }) { Text(if (ofDay.isEmpty()) "Eintragen" else "Weiterer Eintrag") }
+                TextButton({ dayOpen = null; actions.add(c, day) }) { Text(if (other != null) "${c.name} eintragen" else if (ofDay.isEmpty()) "Eintragen" else "Weiterer Eintrag") }
             },
             dismissButton = { TextButton({ dayOpen = null }) { Text("Schließen") } },
         )
     }
 
     if (editing) CategoryDialog(
-        "Kategorie bearbeiten", c.name, c.color, (store.categories - c).map { it.name }, { editing = false },
-    ) { name, col -> store.updateCategory(c.copy(name = name, color = col)); editing = false }
+        "Kategorie bearbeiten", c.name, c.color, c.goal, (store.categories - c).map { it.name }, { editing = false },
+    ) { name, col, goal -> store.updateCategory(c.copy(name = name, color = col, goal = goal)); editing = false }
 
     if (deleting) AlertDialog(
         { deleting = false },
@@ -286,16 +329,20 @@ private fun EntryRow(title: String, note: String, onClick: () -> Unit) {
 
 /** Eine Spalte pro Woche, Montag oben. Für Vorlesefunktionen ist der Kalender darunter der bedienbare Weg. */
 @Composable
-private fun Heatmap(span: Span, perDay: Map<LocalDate, Int>, color: Color, onDay: (LocalDate) -> Unit) {
+private fun Heatmap(
+    span: Span, perDay: Map<LocalDate, Int>, color: Color,
+    /** Wenn gesetzt, ist jedes Kästchen diagonal geteilt: oben links [perDay], unten rechts [second]. */
+    second: Map<LocalDate, Int>?, secondColor: Color, onDay: (LocalDate) -> Unit,
+) {
     val start = monday(span.from)
     val weeks = ((monday(span.to).toEpochDay() - start.toEpochDay()) / 7 + 1).toInt()
-    val max = perDay.filterKeys { it in span }.values.maxOrNull() ?: 1
+    val max = (perDay.entries + second?.entries.orEmpty()).filter { it.key in span }.maxOfOrNull { it.value } ?: 1
     val empty = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f)
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val style = MaterialTheme.typography.labelSmall.copy(color = muted)
     val measurer = rememberTextMeasurer()
     val labelHeight = with(LocalDensity.current) { measurer.measure("Jan", style).size.height.toDp() } + 4.dp
-    fun shade(n: Int) = if (max == 1) color else color.copy(alpha = .35f + .65f * n / max)
+    fun shade(n: Int, c: Color = color) = if (max == 1) c else c.copy(alpha = .35f + .65f * n / max)
 
     Row {
         Column(Modifier.padding(top = labelHeight, end = 6.dp)) {
@@ -321,11 +368,18 @@ private fun Heatmap(span: Span, perDay: Map<LocalDate, Int>, color: Color, onDay
                 var d = span.from
                 while (d <= span.to) {
                     val i = d.toEpochDay() - start.toEpochDay()
-                    drawRoundRect(
-                        perDay[d]?.let(::shade) ?: empty,
-                        Offset(i / 7 * cell + gap / 2, i % 7 * cell + labelHeight.toPx() + gap / 2),
-                        Size(cell - gap, cell - gap), CornerRadius(3.dp.toPx()),
-                    )
+                    val at = Offset(i / 7 * cell + gap / 2, i % 7 * cell + labelHeight.toPx() + gap / 2)
+                    val side = cell - gap
+                    val fill = perDay[d]?.let { shade(it) } ?: empty
+                    if (second == null) drawRoundRect(fill, at, Size(side, side), CornerRadius(3.dp.toPx()))
+                    else translate(at.x, at.y) {
+                        val cut = 1.dp.toPx()
+                        drawPath(Path().apply { moveTo(0f, 0f); lineTo(side - cut, 0f); lineTo(0f, side - cut); close() }, fill)
+                        drawPath(
+                            Path().apply { moveTo(side, cut); lineTo(side, side); lineTo(cut, side); close() },
+                            second[d]?.let { shade(it, secondColor) } ?: empty,
+                        )
+                    }
                     d = d.plusDays(1)
                 }
                 var free = 0f
@@ -350,6 +404,32 @@ private fun Heatmap(span: Span, perDay: Map<LocalDate, Int>, color: Color, onDay
 }
 
 private val CELL = 18.dp
+
+@Composable
+private fun OverlayPicker(
+    c: Category, color: Color, other: Category?, otherColor: Color, choices: List<Category>, onPick: (Long?) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+        if (other != null) for ((name, col, upper) in listOf(Triple(c.name, color, true), Triple(other.name, otherColor, false))) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Canvas(Modifier.size(14.dp)) {
+                    val s = size.width
+                    drawPath(Path().apply { moveTo(s, 0f); lineTo(0f, s); if (upper) lineTo(0f, 0f) else lineTo(s, s); close() }, col)
+                }
+                Text(name, Modifier.padding(start = 6.dp), style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        Box {
+            FilterChip(other != null, { if (other != null) onPick(null) else open = true }, {
+                Text(if (other != null) "Vergleich beenden" else "Mit Kategorie vergleichen")
+            })
+            DropdownMenu(open, { open = false }) {
+                for (o in choices) DropdownMenuItem({ Text(o.name) }, { open = false; onPick(o.id) })
+            }
+        }
+    }
+}
 
 @Composable
 private fun Stepper(label: String, unit: String, canForward: Boolean, back: () -> Unit, forward: () -> Unit) {

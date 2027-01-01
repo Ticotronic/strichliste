@@ -106,3 +106,43 @@ fun stats(all: List<LocalDate>, span: Span, previous: Span?, today: LocalDate): 
 }
 
 fun monday(d: LocalDate): LocalDate = d.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+
+enum class GoalUnit { WEEK, MONTH, YEAR }
+
+/** [atMost] = Obergrenze statt Mindestziel. Wird gespeichert, aber ab 1.2.1 erst angeboten. */
+data class Goal(val count: Int, val unit: GoalUnit, val atMost: Boolean = false)
+
+/** Die ganze Woche (ab Montag), der ganze Monat oder das ganze Jahr, in dem [d] liegt. */
+fun GoalUnit.around(d: LocalDate): Span = when (this) {
+    GoalUnit.WEEK -> monday(d).let { Span(it, it.plusDays(6)) }
+    GoalUnit.MONTH -> Span(d.withDayOfMonth(1), d.withDayOfMonth(d.lengthOfMonth()))
+    GoalUnit.YEAR -> Span(d.withDayOfYear(1), d.withDayOfYear(d.lengthOfYear()))
+}
+
+/** [behind]: so viele Einträge fehlen, um bei gleichmäßigem Tempo im Plan zu sein (heute zählt noch nicht mit). */
+data class GoalProgress(val done: Int, val target: Int, val behind: Int) {
+    val reached get() = done >= target
+}
+
+fun goalProgress(all: List<LocalDate>, goal: Goal, today: LocalDate): GoalProgress {
+    val span = goal.unit.around(today)
+    val done = all.count { it in span }
+    val elapsed = ChronoUnit.DAYS.between(span.from, today)
+    val expected = (goal.count * elapsed / span.length).toInt()
+    return GoalProgress(done, goal.count, maxOf(0, expected - done))
+}
+
+/**
+ * In wie vielen abgeschlossenen Wochen/Monaten/Jahren des Zeitraums das Ziel erreicht wurde, als (erreicht, gesamt).
+ * Angefangene Abschnitte und die Zeit vor dem ersten Eintrag zählen nicht. Null, wenn nichts zu bewerten ist.
+ */
+fun goalHistory(all: List<LocalDate>, goal: Goal, span: Span, today: LocalDate): Pair<Int, Int>? {
+    val first = all.minOrNull() ?: return null
+    val from = maxOf(first, span.from)
+    val periods = generateSequence(goal.unit.around(from)) { goal.unit.around(it.to.plusDays(1)) }
+        .dropWhile { it.from < from }
+        .takeWhile { it.to <= span.to && it.to < today }
+        .toList()
+    if (periods.isEmpty()) return null
+    return periods.count { p -> all.count { it in p } >= goal.count } to periods.size
+}

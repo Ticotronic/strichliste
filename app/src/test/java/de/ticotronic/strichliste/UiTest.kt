@@ -188,10 +188,65 @@ class UiTest {
 
     private fun scrollTo(text: String) { rule.onNodeWithTag("detail").performScrollToNode(hasText(text)) }
 
+    @Test fun zielAnlegen() {
+        start()
+        rule.mainClock.autoAdvance = false
+        rule.onNodeWithText("Kategorie").performClick()
+        tick()
+        dialogNode { SemanticsActions.SetText in it.config }.config[SemanticsActions.SetText].action!!(AnnotatedString("Joggen"))
+        tick()
+        clickInDialog("Mindestens")
+        clickInDialog("pro Monat")
+        save(ShadowDialog.getLatestDialog().window!!.decorView, "ziel")
+        clickInDialog("Speichern")
+        rule.mainClock.autoAdvance = true
+        assertEquals(Goal(2, GoalUnit.MONTH), store.categories.single().goal)
+        rule.onNodeWithText("0 von 2 diesen Monat", substring = true).assertExists()
+        rule.onNodeWithText("Heute").performClick()
+        rule.onNodeWithText("Heute").performClick()
+        rule.onNodeWithText("2 von 2 diesen Monat · Ziel erreicht", substring = true).assertExists()
+    }
+
+    private fun vergleich(suffix: String) {
+        sample(); start()
+        rule.onNodeWithText("Fitnessstudio", useUnmergedTree = true).performClick()
+        scrollTo("Mit Kategorie vergleichen")
+        rule.onNodeWithText("Mit Kategorie vergleichen").performClick()
+        rule.onNodeWithText("Joggen").performClick()
+        scrollTo("Vergleich beenden")
+        rule.onNodeWithText("Beide am selben Tag", substring = true).assertExists()
+        shot("vergleich$suffix")
+        rule.onNodeWithContentDescription("Heatmap", substring = true).performTouchInput {
+            val cell = 18.dp.toPx()
+            click(Offset(width - cell / 2, height - cell * 4.5f))
+        }
+        rule.onNodeWithText("Fitnessstudio eintragen").assertExists()
+        shot("vergleichtag$suffix", true)
+    }
+
+    @Test fun vergleichHell() = vergleich("")
+    @Test @Config(qualifiers = "+night") fun vergleichDunkel() = vergleich("-dunkel")
+
+    private fun widget(name: String) {
+        sample()
+        val context = RuntimeEnvironment.getApplication()
+        val root = android.view.LayoutInflater.from(context).inflate(R.layout.widget, null) as ViewGroup
+        root.removeView(root.findViewById(R.id.widget_list)) // Zeilen statt über die Liste direkt einhängen
+        for (c in store.categories) root.addView(Widget.row(context, c, store.of(c.id), today).apply(context, root))
+        val d = context.resources.displayMetrics.density
+        fun px(dp: Int) = View.MeasureSpec.makeMeasureSpec((dp * d).toInt(), View.MeasureSpec.EXACTLY)
+        root.measure(px(230), px(210))
+        root.layout(0, 0, root.measuredWidth, root.measuredHeight)
+        save(root, name)
+    }
+
+    @Test fun widgetHell() = widget("widget")
+    @Test @Config(qualifiers = "+night") fun widgetDunkel() = widget("widget-dunkel")
+
     private fun sample() {
         val r = java.util.Random(4)
         for ((i, n) in listOf("Fitnessstudio", "Joggen", "Haare geschnitten").withIndex()) {
-            val id = store.addCategory(n, i)
+            val id = store.addCategory(n, i, listOf(Goal(3, GoalUnit.WEEK), Goal(80, GoalUnit.YEAR), null)[i])
             var d = LocalDate.of(2025, 2, 3)
             while (d <= today) {
                 if (r.nextInt(100) < listOf(if (d.dayOfWeek.value in setOf(1, 3, 5)) 65 else 8, 15, 3)[i]) repeat(1 + if (r.nextInt(8) == 0) 1 + r.nextInt(2) else 0) { store.add(id, d, if (r.nextInt(12) == 0) "Mit Alex, neue Bestzeit" else "") }
