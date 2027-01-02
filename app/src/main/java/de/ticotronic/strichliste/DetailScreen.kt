@@ -164,17 +164,17 @@ fun DetailScreen(
                 }
             }
 
-            c.goal?.takeIf { !it.atMost }?.let { g ->
+            c.goal?.let { g ->
                 item {
                     val (unit, units) = when (g.unit) {
                         GoalUnit.WEEK -> "Woche" to "Wochen"
                         GoalUnit.MONTH -> "Monat" to "Monaten"
                         GoalUnit.YEAR -> "Jahr" to "Jahren"
                     }
-                    Section("Ziel: mindestens ${g.count}× pro $unit") {
+                    Section("Ziel: ${if (g.atMost) "höchstens" else "mindestens"} ${g.count}× pro $unit") {
                         GoalBar(g, days, today, color)
                         goalHistory(days, g, span, today)?.let { (met, total) ->
-                            Text("Erreicht in $met von $total ${if (total == 1) unit else units}", Modifier.padding(top = 4.dp))
+                            Text("${if (g.atMost) "Eingehalten" else "Erreicht"} in $met von $total ${if (total == 1) unit else units}", Modifier.padding(top = 4.dp))
                         }
                     }
                 }

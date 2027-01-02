@@ -120,4 +120,23 @@ class StatsTest {
         // Woche endet heute (Sonntag): noch nicht abgeschlossen
         assertEquals(1 to 1, goalHistory(all, week(2), Span(d("2026-01-01"), d("2026-10-25")), d("2026-10-25")))
     }
+
+    @Test fun obergrenze() {
+        val g = Goal(2, GoalUnit.WEEK, atMost = true)
+        val t = d("2026-10-28") // Mittwoch
+        fun hint(vararg s: String, day: String = "2026-10-28") = limitHint(days(*s), g, d(day), t)
+        assertNull(hint("2026-10-28"))
+        assertEquals("Grenze für diese Woche erreicht", hint("2026-10-26", "2026-10-28"))
+        assertEquals("Grenze für diese Woche um 1× überschritten", hint("2026-10-26", "2026-10-28", "2026-10-28"))
+        // Nachtrag in der Vorwoche und Mindestziele: kein Hinweis
+        assertNull(hint("2026-10-20", "2026-10-26", "2026-10-28", day = "2026-10-20"))
+        assertNull(limitHint(days("2026-10-28", "2026-10-28"), week(2), t, t))
+        assertNull(limitHint(days("2026-10-28"), null, t, t))
+
+        // Volle Wochen ab 5.10.: 1×, 3×, 0×, also zwei von drei eingehalten; auch Wochen ganz ohne Eintrag zählen
+        val all = days("2026-10-05", "2026-10-12", "2026-10-12", "2026-10-14", "2026-10-26")
+        val span = Span(d("2026-01-01"), t)
+        assertEquals(2 to 3, goalHistory(all, g, span, t))
+        assertEquals(1 to 3, goalHistory(all, week(2), span, t))
+    }
 }

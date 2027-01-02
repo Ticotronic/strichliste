@@ -178,7 +178,7 @@ private fun CategoryCard(
                     Text("12 Monate", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            c.goal?.takeIf { !it.atMost }?.let { g ->
+            c.goal?.let { g ->
                 GoalBar(g, entries.map { it.day }, today, categoryColor(c.color), Modifier.padding(top = 12.dp))
             }
             Spacer(Modifier.height(4.dp))

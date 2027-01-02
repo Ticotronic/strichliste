@@ -102,6 +102,7 @@ fun CategoryDialog(
     var text by rememberSaveable { mutableStateOf(name) }
     var selected by rememberSaveable { mutableIntStateOf(color) }
     var hasGoal by rememberSaveable { mutableStateOf(goal != null) }
+    var atMost by rememberSaveable { mutableStateOf(goal?.atMost == true) }
     var countText by rememberSaveable { mutableStateOf("${goal?.count ?: 2}") }
     var unit by rememberSaveable { mutableStateOf(goal?.unit ?: GoalUnit.WEEK) }
     val count = countText.toIntOrNull()?.takeIf { it in 1..9999 }
@@ -131,7 +132,8 @@ fun CategoryDialog(
                     Text("Ziel", style = MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(!hasGoal, { hasGoal = false }, { Text("Kein Ziel") })
-                        FilterChip(hasGoal, { hasGoal = true }, { Text("Mindestens") })
+                        FilterChip(hasGoal && !atMost, { hasGoal = true; atMost = false }, { Text("Mindestens") })
+                        FilterChip(hasGoal && atMost, { hasGoal = true; atMost = true }, { Text("Höchstens") })
                     }
                     if (hasGoal) {
                         OutlinedTextField(
@@ -149,7 +151,7 @@ fun CategoryDialog(
         },
         confirmButton = {
             TextButton(
-                { onSave(clean, selected, if (hasGoal) Goal(count!!, unit) else null) },
+                { onSave(clean, selected, if (hasGoal) Goal(count!!, unit, atMost) else null) },
                 enabled = clean.isNotEmpty() && !duplicate && (!hasGoal || count != null),
             ) { Text("Speichern") }
         },
@@ -254,7 +256,11 @@ fun EntryDialog(
 fun GoalBar(goal: Goal, days: List<LocalDate>, today: LocalDate, color: Color, modifier: Modifier = Modifier) {
     val p = goalProgress(days, goal, today)
     val whenText = when (goal.unit) { GoalUnit.WEEK -> "diese Woche"; GoalUnit.MONTH -> "diesen Monat"; GoalUnit.YEAR -> "dieses Jahr" }
+    val over = p.done - p.target
     val state = when {
+        goal.atMost && over > 0 -> "$over× darüber"
+        goal.atMost && over == 0 -> "Grenze erreicht"
+        goal.atMost -> "noch ${-over}× frei"
         p.reached -> "Ziel erreicht"
         goal.unit == GoalUnit.WEEK -> "noch ${p.target - p.done}×"
         p.behind > 0 -> "${p.behind}× hinter Plan"
@@ -262,11 +268,19 @@ fun GoalBar(goal: Goal, days: List<LocalDate>, today: LocalDate, color: Color, m
     }
     Column(modifier.semantics(mergeDescendants = true) {}) {
         val track = MaterialTheme.colorScheme.outlineVariant
+        val error = if (isSystemInDarkTheme()) Color(0xFFFF6659) else MaterialTheme.colorScheme.error
+        // Obergrenze: ab „erreicht“ gelb, alles darüber rot. Der Text sagt immer dasselbe wie die Farbe.
+        val fill = if (goal.atMost && over >= 0) (if (isSystemInDarkTheme()) Color(0xFFFFB95C) else Color(0xFFD98200)) else color
+        val steps = if (goal.atMost) maxOf(p.target, p.done) else p.target
         // Wenige Schritte einzeln zeigen, viele als durchgehenden Balken.
-        if (p.target <= 10) Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            for (i in 1..p.target) Box(Modifier.weight(1f).height(6.dp).background(if (i <= p.done) color else track, RoundedCornerShape(3.dp)))
+        if (steps <= 10) Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            for (i in 1..steps) Box(
+                Modifier.weight(1f).height(6.dp)
+                    .background(if (i > p.target) error else if (i <= p.done) fill else track, RoundedCornerShape(3.dp))
+            )
         } else Box(Modifier.fillMaxWidth().height(6.dp).background(track, RoundedCornerShape(3.dp))) {
-            Box(Modifier.fillMaxWidth(minOf(1f, p.done / p.target.toFloat())).height(6.dp).background(color, RoundedCornerShape(3.dp)))
+            Box(Modifier.fillMaxWidth(minOf(1f, p.done / p.target.toFloat())).height(6.dp)
+                .background(if (goal.atMost && over > 0) error else fill, RoundedCornerShape(3.dp)))
         }
         Text(
             "${p.done} von ${p.target} $whenText · $state", Modifier.padding(top = 4.dp),

@@ -109,7 +109,7 @@ fun monday(d: LocalDate): LocalDate = d.with(TemporalAdjusters.previousOrSame(Da
 
 enum class GoalUnit { WEEK, MONTH, YEAR }
 
-/** [atMost] = Obergrenze statt Mindestziel. Wird gespeichert, aber ab 1.2.1 erst angeboten. */
+/** [atMost] = Obergrenze („höchstens“) statt Mindestziel. */
 data class Goal(val count: Int, val unit: GoalUnit, val atMost: Boolean = false)
 
 /** Die ganze Woche (ab Montag), der ganze Monat oder das ganze Jahr, in dem [d] liegt. */
@@ -133,7 +133,8 @@ fun goalProgress(all: List<LocalDate>, goal: Goal, today: LocalDate): GoalProgre
 }
 
 /**
- * In wie vielen abgeschlossenen Wochen/Monaten/Jahren des Zeitraums das Ziel erreicht wurde, als (erreicht, gesamt).
+ * In wie vielen abgeschlossenen Wochen/Monaten/Jahren des Zeitraums das Ziel erreicht bzw. die Obergrenze
+ * eingehalten wurde, als (geschafft, gesamt).
  * Angefangene Abschnitte und die Zeit vor dem ersten Eintrag zählen nicht. Null, wenn nichts zu bewerten ist.
  */
 fun goalHistory(all: List<LocalDate>, goal: Goal, span: Span, today: LocalDate): Pair<Int, Int>? {
@@ -144,5 +145,20 @@ fun goalHistory(all: List<LocalDate>, goal: Goal, span: Span, today: LocalDate):
         .takeWhile { it.to <= span.to && it.to < today }
         .toList()
     if (periods.isEmpty()) return null
-    return periods.count { p -> all.count { it in p } >= goal.count } to periods.size
+    return periods.count { p -> all.count { it in p }.let { if (goal.atMost) it <= goal.count else it >= goal.count } } to periods.size
+}
+
+/**
+ * Hinweis nach dem Eintragen an [day], wenn die Obergrenze damit erreicht oder überschritten ist.
+ * Nur für den laufenden Abschnitt; Nachträge für frühere Wochen bleiben ohne Hinweis.
+ */
+fun limitHint(all: List<LocalDate>, goal: Goal?, day: LocalDate, today: LocalDate): String? {
+    if (goal == null || !goal.atMost || day !in goal.unit.around(today)) return null
+    val over = goalProgress(all, goal, today).done - goal.count
+    val whenText = when (goal.unit) { GoalUnit.WEEK -> "diese Woche"; GoalUnit.MONTH -> "diesen Monat"; GoalUnit.YEAR -> "dieses Jahr" }
+    return when {
+        over < 0 -> null
+        over == 0 -> "Grenze für $whenText erreicht"
+        else -> "Grenze für $whenText um $over× überschritten"
+    }
 }

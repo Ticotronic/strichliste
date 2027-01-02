@@ -207,6 +207,46 @@ class UiTest {
         rule.onNodeWithText("2 von 2 diesen Monat · Ziel erreicht", substring = true).assertExists()
     }
 
+    @Test fun obergrenzeAnlegen() {
+        start()
+        rule.mainClock.autoAdvance = false
+        rule.onNodeWithText("Kategorie").performClick()
+        tick()
+        dialogNode { SemanticsActions.SetText in it.config }.config[SemanticsActions.SetText].action!!(AnnotatedString("Fast Food"))
+        tick()
+        clickInDialog("Höchstens")
+        save(ShadowDialog.getLatestDialog().window!!.decorView, "grenze-dialog")
+        clickInDialog("Speichern")
+        rule.mainClock.autoAdvance = true
+        assertEquals(Goal(2, GoalUnit.WEEK, atMost = true), store.categories.single().goal)
+        rule.onNodeWithText("0 von 2 diese Woche · noch 2× frei", substring = true).assertExists()
+        rule.onNodeWithText("Heute").performClick()
+        rule.onNodeWithText("Heute").performClick()
+        rule.onNodeWithText("2 von 2 diese Woche · Grenze erreicht", substring = true).assertExists()
+        rule.onNodeWithText("Grenze für diese Woche erreicht", substring = true).assertExists()
+        rule.onNodeWithText("Heute 2×").performClick() // gesperrt wird nie
+        rule.onNodeWithText("3 von 2 diese Woche · 1× darüber", substring = true).assertExists()
+        assertEquals(3, store.entries.values.flatten().size)
+        shot("grenze-meldung")
+    }
+
+    private fun grenzen(suffix: String) {
+        for ((i, n) in listOf(1, 2, 3, 14).withIndex()) {
+            val id = store.addCategory(listOf("Fast Food", "Alkohol", "Süßigkeiten", "Kaffee")[i], i * 2 + 1, Goal(if (i == 3) 12 else 2, GoalUnit.WEEK, atMost = true))
+            for (w in 1L..8L) repeat((w % 4).toInt()) { store.add(id, today.minusWeeks(w)) }
+            repeat(n) { store.add(id, today) }
+        }
+        start()
+        shot("grenzen$suffix")
+        rule.onNodeWithText("Süßigkeiten", useUnmergedTree = true).performClick()
+        rule.onNodeWithText("Ziel: höchstens 2× pro Woche").assertExists()
+        rule.onNodeWithText("Eingehalten in", substring = true).assertExists()
+        shot("grenzstatistik$suffix")
+    }
+
+    @Test fun grenzenHell() = grenzen("")
+    @Test @Config(qualifiers = "+night") fun grenzenDunkel() = grenzen("-dunkel")
+
     private fun vergleich(suffix: String) {
         sample(); start()
         rule.onNodeWithText("Fitnessstudio", useUnmergedTree = true).performClick()

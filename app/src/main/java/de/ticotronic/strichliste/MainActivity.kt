@@ -93,7 +93,8 @@ fun Root(store: Store, prefs: Prefs, today: LocalDate) {
     val actions = Actions(
         add = { c, day ->
             val e = store.add(c.id, day)
-            show(Message("${c.name}: ${longDate(day)} eingetragen", listOf(
+            val hint = limitHint(store.of(c.id).map { it.day }, c.goal, day, today)?.let { "\n$it" }.orEmpty()
+            show(Message("${c.name}: ${longDate(day)} eingetragen$hint", listOf(
                 "Notiz" to { editId = e.id },
                 "Rückgängig" to { store.entry(e.id)?.let(store::delete) },
             )))
