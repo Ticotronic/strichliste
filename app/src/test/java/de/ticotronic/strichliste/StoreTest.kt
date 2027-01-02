@@ -225,4 +225,23 @@ class StoreTest {
         assertEquals(Entry(9, "e9", 7, day, "Pizza"), s.of(7).single())
         assertEquals(1L, s.syncData().entries.getValue("e9").mod)
     }
+
+    @Test fun zeitraum() {
+        val s = Store(context)
+        val id = s.addCategory("Urlaub", 3)
+        s.add(id, day, "bleibt")
+        var tracked = 0; s.onTracked = { tracked++ }
+        val days = daysBetween(LocalDate.of(2026, 3, 27), LocalDate.of(2026, 4, 2)) // über Monatswechsel und Sommerzeit
+        assertEquals(7, days.size)
+        val ids = s.addAll(id, days).map { it.id }.toSet()
+        assertEquals(1, tracked)
+        assertEquals(days + day, s.of(id).map { it.day })
+        s.setNotes(ids, "Ostsee")
+        assertEquals(List(7) { "Ostsee" } + "bleibt", s.of(id).map { it.note })
+        assertEquals(s.entries, Store(context).entries)
+        s.delete(s.of(id).first())
+        s.deleteAll(ids)
+        assertEquals(listOf("bleibt"), Store(context).of(id).map { it.note })
+        assertEquals(7, s.syncData().entries.values.count { it.deleted && it.day == LocalDate.EPOCH }) // wird auch anderswo gelöscht
+    }
 }

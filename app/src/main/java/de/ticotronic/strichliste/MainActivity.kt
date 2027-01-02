@@ -84,6 +84,8 @@ fun AppTheme(content: @Composable () -> Unit) {
 class Actions(
     /** Trägt sofort ein und bietet danach "Notiz" und "Rückgängig" an. */
     val add: (Category, LocalDate) -> Unit,
+    /** Trägt jeden Tag von–bis einmal ein; schon eingetragene Tage bleiben, wie sie sind. */
+    val addRange: (Category, LocalDate, LocalDate) -> Unit,
     /** Öffnet den Dialog für Datum, Notiz und Löschen. */
     val edit: (Entry) -> Unit,
     val notify: (String) -> Unit,
@@ -93,6 +95,7 @@ class Actions(
 fun Root(store: Store, prefs: Prefs, today: LocalDate, sync: Sync? = null) {
     var openId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var noteFor by rememberSaveable { mutableStateOf<LongArray?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -110,6 +113,17 @@ fun Root(store: Store, prefs: Prefs, today: LocalDate, sync: Sync? = null) {
                 "Rückgängig" to { store.entry(e.id)?.let(store::delete) },
             )))
         },
+        addRange = { c, from, to ->
+            val (known, days) = daysBetween(from, to).partition { d -> store.of(c.id).any { it.day == d } }
+            val ids = store.addAll(c.id, days).map { it.id }
+            val skipped = if (known.isEmpty()) "" else "\n${daysText(known.size)} ${if (known.size == 1) "war" else "waren"} schon eingetragen"
+            val hint = days.lastOrNull { limitHint(store.of(c.id).map { e -> e.day }, c.goal, it, today) != null }
+                ?.let { "\n" + limitHint(store.of(c.id).map { e -> e.day }, c.goal, it, today) }.orEmpty()
+            show(Message("${c.name}: ${daysText(days.size)} eingetragen (${shortDate(from)} bis ${shortDate(to)})$skipped$hint", listOf(
+                "Notiz" to { noteFor = ids.toLongArray() },
+                "Rückgängig" to { store.deleteAll(ids.toSet()) },
+            )))
+        },
         edit = { editId = it.id },
         notify = { show(Message(it)) },
     )
@@ -120,6 +134,10 @@ fun Root(store: Store, prefs: Prefs, today: LocalDate, sync: Sync? = null) {
     } else {
         BackHandler { openId = null }
         DetailScreen(store, prefs, open, today, snackbar, actions, onBack = { openId = null })
+    }
+
+    noteFor?.let { ids ->
+        NoteDialog("Notiz für ${daysText(ids.size)}", { noteFor = null }) { store.setNotes(ids.toSet(), it); noteFor = null }
     }
 
     editId?.let(store::entry)?.let { e ->

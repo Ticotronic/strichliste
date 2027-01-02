@@ -24,6 +24,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DateRangePicker
+import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SelectableDates
@@ -60,6 +62,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -197,27 +200,98 @@ fun Messages(state: SnackbarHostState) = SnackbarHost(state) { data ->
 
 private const val DAY_MS = 86_400_000L
 
+fun daysBetween(from: LocalDate, to: LocalDate): List<LocalDate> =
+    (from.toEpochDay()..to.toEpochDay()).map(LocalDate::ofEpochDay)
+
+@OptIn(ExperimentalMaterial3Api::class)
+private class PastDates(private val today: LocalDate) : SelectableDates {
+    override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= today.toEpochDay() * DAY_MS
+    override fun isSelectableYear(year: Int) = year <= today.year
+}
+
+private fun Long.toDay(): LocalDate = LocalDate.ofEpochDay(Math.floorDiv(this, DAY_MS))
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PastDatePicker(title: String, initial: LocalDate, today: LocalDate, confirm: String, onDismiss: () -> Unit, onPick: (LocalDate) -> Unit) {
-    val last = today.toEpochDay() * DAY_MS
     val state = rememberDatePickerState(
-        initialSelectedDateMillis = initial.toEpochDay() * DAY_MS,
-        yearRange = 2000..today.year,
-        selectableDates = object : SelectableDates {
-            override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= last
-            override fun isSelectableYear(year: Int) = year <= today.year
-        },
+        initialSelectedDateMillis = initial.toEpochDay() * DAY_MS, yearRange = 2000..today.year, selectableDates = PastDates(today),
     )
     DatePickerDialog(
         onDismiss,
         confirmButton = {
-            TextButton({ state.selectedDateMillis?.let { onPick(LocalDate.ofEpochDay(it / DAY_MS)) } }, enabled = state.selectedDateMillis != null) {
-                Text(confirm)
-            }
+            TextButton({ state.selectedDateMillis?.let { onPick(it.toDay()) } }, enabled = state.selectedDateMillis != null) { Text(confirm) }
         },
         dismissButton = { TextButton(onDismiss) { Text("Abbrechen") } },
     ) { DatePicker(state, title = { Text(title, Modifier.padding(start = 24.dp, top = 16.dp)) }) }
+}
+
+/** Zum Eintragen: ein einzelner Tag oder von–bis. [taken]: Tage, die beim Zeitraum übersprungen werden. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DayOrRangePicker(
+    title: String, today: LocalDate, taken: Set<LocalDate>,
+    onDismiss: () -> Unit, onDay: (LocalDate) -> Unit, onRange: (LocalDate, LocalDate) -> Unit,
+) {
+    var ranged by rememberSaveable { mutableStateOf(false) }
+    val single = rememberDatePickerState(
+        initialSelectedDateMillis = today.minusDays(2).toEpochDay() * DAY_MS, yearRange = 2000..today.year, selectableDates = PastDates(today),
+    )
+    val range = rememberDateRangePickerState(
+        initialDisplayedMonthMillis = today.toEpochDay() * DAY_MS, yearRange = 2000..today.year, selectableDates = PastDates(today),
+    )
+    val from = range.selectedStartDateMillis?.toDay()
+    val to = range.selectedEndDateMillis?.toDay()
+    val all = if (from != null && to != null) daysBetween(from, to) else emptyList()
+    val new = all.count { it !in taken }
+    DatePickerDialog(
+        onDismiss,
+        confirmButton = {
+            if (ranged) TextButton({ onRange(from!!, to!!) }, enabled = new > 0) {
+                Text(if (new > 0) "${daysText(new)} eintragen" else "Eintragen")
+            } else TextButton({ onDay(single.selectedDateMillis!!.toDay()) }, enabled = single.selectedDateMillis != null) { Text("Eintragen") }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("Abbrechen") } },
+    ) {
+        Column { // der Dialog selbst stapelt seinen Inhalt übereinander
+            Text(title, Modifier.padding(start = 24.dp, top = 12.dp, end = 24.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(8.dp)) {
+                FilterChip(!ranged, { ranged = false }, { Text("Ein Tag") })
+                FilterChip(ranged, { ranged = true }, { Text("Von–bis") })
+            }
+            if (ranged) {
+                Text(
+                    when {
+                        from == null -> "Ersten Tag antippen"
+                        to == null -> "${shortDate(from)} bis … letzten Tag antippen"
+                        else -> "${shortDate(from)} bis ${shortDate(to)}" + if (all.size > new) "\n${all.size - new} davon schon eingetragen" else ""
+                    },
+                    Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.titleMedium, minLines = 2,
+                )
+                DateRangePicker(range, Modifier.weight(1f), title = null, headline = null, showModeToggle = false)
+            } else Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                // Ohne die große Datumszeile, sonst passt der Umschalter nicht mehr in den Dialog.
+                DatePicker(single, title = null, headline = null, showModeToggle = false)
+            }
+        }
+    }
+}
+
+@Composable
+fun NoteDialog(title: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var note by rememberSaveable { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                note, { note = it }, Modifier.fillMaxWidth(), label = { Text("Notiz") }, minLines = 2, maxLines = 6,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            )
+        },
+        confirmButton = { TextButton({ onSave(note.trim()) }) { Text("Speichern") } },
+        dismissButton = { TextButton(onDismiss) { Text("Abbrechen") } },
+    )
 }
 
 @Composable

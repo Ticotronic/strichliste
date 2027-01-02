@@ -24,6 +24,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasAnyAncestor
@@ -270,6 +271,43 @@ class UiTest {
     @Test fun syncFehler() = syncDialog(
         "sync-fehler", Account("https://cloud.example.de", "rolf", "", "rolf"), error = "Anmeldung nicht mehr gültig. Bitte trennen und neu verbinden."
     )
+
+    private fun tag(d: LocalDate) = rule.onNode(
+        hasText(d.format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d. MMMM yyyy", java.util.Locale.GERMAN)), substring = true) and hasAnyAncestor(isDialog())
+    )
+
+    @Test fun vonBis() {
+        val id = store.addCategory("Urlaub", 2, Goal(3, GoalUnit.MONTH, atMost = true))
+        store.add(id, today.minusDays(4), "schon da")
+        start()
+        rule.onNodeWithText("Datum").performClick()
+        rule.onNodeWithText("Von–bis").performClick()
+        rule.onNodeWithText("Ersten Tag antippen").assertExists()
+        tag(today.minusDays(6)).performClick()
+        tag(today.minusDays(1)).performClick()
+        rule.onNodeWithText("1 davon schon eingetragen", substring = true).assertExists()
+        shot("vonbis", true)
+        rule.onNodeWithText("5 Tage eintragen").performClick()
+        rule.waitForIdle()
+        assertEquals((6L downTo 1L).map { today.minusDays(it) }, store.of(id).map { it.day })
+        rule.onNodeWithText("1 Tag war schon eingetragen", substring = true).assertExists()
+        rule.onNodeWithText("um 3× überschritten", substring = true).assertExists()
+        shot("vonbis-meldung")
+        rule.onNodeWithText("Rückgängig").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("schon da"), store.of(id).map { it.note })
+    }
+
+    @Test @Config(qualifiers = "+w360dp-h640dp-night") fun vonBisKleinerBildschirm() {
+        store.addCategory("Urlaub", 2); start()
+        rule.onNodeWithText("Datum").performClick()
+        shot("eintag-klein", true)
+        rule.onNodeWithText("Ein Tag").assertIsDisplayed()
+        rule.onNodeWithText("Eintragen").assertIsDisplayed()
+        rule.onNodeWithText("Von–bis").performClick()
+        shot("vonbis-klein", true)
+        rule.onNodeWithText("Abbrechen").assertIsDisplayed()
+    }
 
     private fun vergleich(suffix: String) {
         sample(); start()

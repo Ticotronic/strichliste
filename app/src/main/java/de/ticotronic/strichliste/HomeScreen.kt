@@ -152,10 +152,11 @@ fun HomeScreen(
     }
 
     store.categories.find { it.id == pickingFor }?.let { c ->
-        PastDatePicker(c.name, today.minusDays(2), today, "Eintragen", { pickingFor = null }) {
-            pickingFor = null
-            actions.add(c, it)
-        }
+        DayOrRangePicker(
+            c.name, today, store.of(c.id).mapTo(mutableSetOf()) { it.day }, { pickingFor = null },
+            onDay = { pickingFor = null; actions.add(c, it) },
+            onRange = { from, to -> pickingFor = null; actions.addRange(c, from, to) },
+        )
     }
 
     if (syncing && sync != null) SyncDialog(sync) { syncing = false }

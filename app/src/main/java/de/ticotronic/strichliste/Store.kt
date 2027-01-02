@@ -138,6 +138,34 @@ class Store(context: Context) {
         return e
     }
 
+    /** Je Tag ein Eintrag, alle oder keiner. */
+    fun addAll(categoryId: Long, days: List<LocalDate>): List<Entry> {
+        if (days.isEmpty()) return emptyList()
+        val new = mutableListOf<Entry>()
+        transaction {
+            for (d in days) newUid().let { new += Entry(insertEntry(it, categoryId, d, ""), it, categoryId, d, "") }
+        }
+        setList(categoryId, of(categoryId) + new)
+        onTracked()
+        onEdited()
+        return new
+    }
+
+    /** Ändert bzw. löscht mehrere Einträge einer Kategorie; inzwischen gelöschte werden übergangen. */
+    fun setNotes(ids: Set<Long>, note: String) = changeAll(ids) { it.copy(note = note) }
+    fun deleteAll(ids: Set<Long>) = changeAll(ids) { null }
+
+    private fun changeAll(ids: Set<Long>, change: (Entry) -> Entry?) {
+        val old = entries.values.flatten().filter { it.id in ids }
+        if (old.isEmpty()) return
+        val new = old.associate { it.id to change(it) }
+        transaction {
+            for (e in old) new[e.id].let { n -> writeEntry(n ?: e.copy(day = LocalDate.EPOCH, note = ""), deleted = n == null) }
+        }
+        for (c in old.map { it.categoryId }.distinct()) setList(c, of(c).mapNotNull { if (it.id in new) new[it.id] else it })
+        onEdited()
+    }
+
     fun update(e: Entry) {
         writeEntry(e, deleted = false)
         setList(e.categoryId, of(e.categoryId).map { if (it.id == e.id) e else it })
