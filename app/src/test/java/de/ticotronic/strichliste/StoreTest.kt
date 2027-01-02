@@ -201,4 +201,28 @@ class StoreTest {
         assertEquals(LocalDate.now(), app.store.of(id).single().day)
         assertEquals(1, alarms.scheduledAlarms.size)
     }
+
+    /** Exakt das Schema von 1.2 und 1.2.1. */
+    @Test fun updateVon12BehaeltAlles() {
+        val db = context.openOrCreateDatabase("strichliste.db", Context.MODE_PRIVATE, null)
+        db.execSQL("CREATE TABLE category(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, color INTEGER NOT NULL, uid TEXT NOT NULL DEFAULT '')")
+        db.execSQL("ALTER TABLE category ADD COLUMN goal_count INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE category ADD COLUMN goal_unit TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE category ADD COLUMN goal_at_most INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("CREATE UNIQUE INDEX category_uid ON category(uid)")
+        db.execSQL(
+            "CREATE TABLE entry(id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL UNIQUE, " +
+                "category_id INTEGER NOT NULL REFERENCES category(id) ON DELETE CASCADE, " +
+                "day INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '')"
+        )
+        db.execSQL("CREATE INDEX entry_category_day ON entry(category_id, day)")
+        db.execSQL("INSERT INTO category VALUES(7, 'Fast Food', 1, 'k7', 2, 'WEEK', 1)")
+        db.execSQL("INSERT INTO entry VALUES(9, 'e9', 7, ${day.toEpochDay()}, 'Pizza')")
+        db.version = 3
+        db.close()
+        val s = Store(context)
+        assertEquals(Category(7, "k7", "Fast Food", 1, Goal(2, GoalUnit.WEEK, atMost = true)), s.categories.single())
+        assertEquals(Entry(9, "e9", 7, day, "Pizza"), s.of(7).single())
+        assertEquals(1L, s.syncData().entries.getValue("e9").mod)
+    }
 }

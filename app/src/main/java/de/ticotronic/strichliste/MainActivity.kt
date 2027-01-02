@@ -24,19 +24,25 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 class App : Application() {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val prefs by lazy { Prefs(this) }
-    val store by lazy {
+    val sync: Sync by lazy { Sync(this, store, prefs, scope) }
+    val store: Store by lazy {
         Store(this).apply {
             onTracked = {
                 prefs.lastTracked = LocalDate.now()
                 Reminder.clear(this@App)
                 Reminder.schedule(this@App, prefs)
             }
+            onEdited = { sync.changed() }
             onChanged = { Widget.updateAll(this@App, this) }
         }
     }
@@ -52,8 +58,13 @@ class MainActivity : ComponentActivity() {
             // Datum mitlaufen lassen, damit "Heute" auch nach Mitternacht stimmt.
             var today by remember { mutableStateOf(LocalDate.now()) }
             LaunchedEffect(Unit) { while (true) { today = LocalDate.now(); delay(5_000) } }
-            AppTheme { Root(app.store, app.prefs, today) }
+            AppTheme { Root(app.store, app.prefs, today, app.sync) }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        (application as App).sync.start()
     }
 }
 
@@ -79,7 +90,7 @@ class Actions(
 )
 
 @Composable
-fun Root(store: Store, prefs: Prefs, today: LocalDate) {
+fun Root(store: Store, prefs: Prefs, today: LocalDate, sync: Sync? = null) {
     var openId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editId by rememberSaveable { mutableStateOf<Long?>(null) }
     val snackbar = remember { SnackbarHostState() }
@@ -105,7 +116,7 @@ fun Root(store: Store, prefs: Prefs, today: LocalDate) {
 
     val open = store.categories.find { it.id == openId }
     if (open == null) {
-        HomeScreen(store, prefs, today, snackbar, actions, onOpen = { openId = it })
+        HomeScreen(store, prefs, sync, today, snackbar, actions, onOpen = { openId = it })
     } else {
         BackHandler { openId = null }
         DetailScreen(store, prefs, open, today, snackbar, actions, onBack = { openId = null })

@@ -1,6 +1,6 @@
 # Strichliste
 
-Android-App zum Zählen selbst definierter Ereignisse, mit Zielen, Statistik und Widget. Kotlin, Jetpack Compose, SQLite, keine Internetberechtigung.
+Android-App zum Zählen selbst definierter Ereignisse, mit Zielen, Statistik und Widget. Kotlin, Jetpack Compose, SQLite. Optionaler Abgleich über die eigene Nextcloud; ohne eingerichteten Sync baut die App keine Verbindung auf.
 
 ## Installieren mit Obtainium
 
@@ -20,6 +20,7 @@ Die APK hängt an jedem [Release](https://github.com/Ticotronic/strichliste/rele
 - `Stats.kt`: Zeiträume und Auswertung (reine Logik)
 - `Store.kt`: Datenbank, Sicherung (JSON)
 - `Reminder.kt`, `Prefs.kt`: Erinnerung und Einstellungen
+- `SyncData.kt`, `Nextcloud.kt`, `Sync.kt`: Abgleich über WebDAV, Dateiformat in [docs/sync-format.md](docs/sync-format.md)
 - `Widget.kt`: Startbildschirm-Widget
 - `HomeScreen.kt`, `DetailScreen.kt`: Oberfläche
 

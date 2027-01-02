@@ -28,6 +28,9 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
@@ -246,6 +249,27 @@ class UiTest {
 
     @Test fun grenzenHell() = grenzen("")
     @Test @Config(qualifiers = "+night") fun grenzenDunkel() = grenzen("-dunkel")
+
+    private fun syncDialog(name: String, account: Account?, connecting: Boolean = false, error: String? = null) {
+        var open by mutableStateOf(false)
+        rule.setContent {
+            AppTheme {
+                if (open) SyncDialogContent(account, false, connecting, false, error, java.time.Instant.parse("2027-01-02T09:12:00Z"), { _, _ -> }, {}, {}, {}, {})
+            }
+        }
+        rule.mainClock.autoAdvance = false // Textfeld im Dialog, siehe ablauf()
+        open = true
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        tick()
+        save(ShadowDialog.getLatestDialog().window!!.decorView, name)
+    }
+
+    @Test fun syncVerbunden() = syncDialog("sync-ok", Account("https://cloud.example.de", "rolf", "", "rolf"))
+    @Test fun syncWartet() = syncDialog("sync-wartet", null, connecting = true)
+    @Test @Config(qualifiers = "+night") fun syncNeu() = syncDialog("sync-neu", null)
+    @Test fun syncFehler() = syncDialog(
+        "sync-fehler", Account("https://cloud.example.de", "rolf", "", "rolf"), error = "Anmeldung nicht mehr gültig. Bitte trennen und neu verbinden."
+    )
 
     private fun vergleich(suffix: String) {
         sample(); start()

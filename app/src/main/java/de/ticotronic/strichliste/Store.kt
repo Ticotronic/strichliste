@@ -2,6 +2,7 @@ package de.ticotronic.strichliste
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import androidx.compose.runtime.getValue
@@ -19,7 +20,7 @@ data class Entry(val id: Long, val uid: String, val categoryId: Long, val day: L
 
 private fun newUid() = UUID.randomUUID().toString()
 
-private class Db(context: Context) : SQLiteOpenHelper(context, "strichliste.db", null, 3) {
+private class Db(context: Context) : SQLiteOpenHelper(context, "strichliste.db", null, 4) {
     override fun onConfigure(db: SQLiteDatabase) = db.setForeignKeyConstraintsEnabled(true)
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -27,6 +28,19 @@ private class Db(context: Context) : SQLiteOpenHelper(context, "strichliste.db",
         addGoal(db)
         db.execSQL("CREATE UNIQUE INDEX category_uid ON category(uid)")
         createEntry(db)
+        addSync(db)
+    }
+
+    /**
+     * mod: Zeitpunkt der letzten Änderung in ms; Bestand aus älteren Versionen bekommt 1 und verliert gegen jede echte Änderung.
+     * Gelöschtes bleibt als Marke in der Tabelle, damit es beim Abgleich nicht wiederkommt.
+     */
+    private fun addSync(db: SQLiteDatabase) {
+        for (t in listOf("category", "entry")) {
+            db.execSQL("ALTER TABLE $t ADD COLUMN mod INTEGER NOT NULL DEFAULT 1")
+            db.execSQL("ALTER TABLE $t ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
+        }
+        db.execSQL("ALTER TABLE category ADD COLUMN merged_into TEXT NOT NULL DEFAULT ''")
     }
 
     /** goal_count 0 = kein Ziel. */
@@ -62,6 +76,7 @@ private class Db(context: Context) : SQLiteOpenHelper(context, "strichliste.db",
             db.execSQL("DROP TABLE entry_v1")
         }
         if (old < 3) addGoal(db) // 1.2
+        if (old < 4) addSync(db) // 1.3
     }
 }
 
@@ -82,6 +97,9 @@ class Store(context: Context) {
     /** Wird nach jeder Änderung an Kategorien oder Einträgen gerufen. */
     var onChanged: () -> Unit = {}
 
+    /** Wird nach jeder Änderung durch den Nutzer gerufen, nicht nach einem Abgleich. */
+    var onEdited: () -> Unit = {}
+
     init { reload() }
 
     fun of(categoryId: Long): List<Entry> = entries[categoryId].orEmpty()
@@ -90,17 +108,25 @@ class Store(context: Context) {
     fun addCategory(name: String, color: Int, goal: Goal? = null): Long {
         val id = insertCategory(newUid(), name, color, goal)
         reload()
+        onEdited()
         return id
     }
 
     fun updateCategory(c: Category) {
         db.update("category", categoryValues(c.name, c.color, c.goal), "id=?", arrayOf("${c.id}"))
+        touch("category", c.id)
         reload()
+        onEdited()
     }
 
     fun deleteCategory(id: Long) {
-        db.delete("category", "id=?", arrayOf("$id"))
+        transaction {
+            db.execSQL("UPDATE entry SET deleted=1, day=0, note='', mod=MAX(?, mod+1) WHERE category_id=? AND deleted=0", arrayOf<Any>(now(), id))
+            db.execSQL("UPDATE category SET deleted=1 WHERE id=?", arrayOf<Any>(id))
+            touch("category", id)
+        }
         reload()
+        onEdited()
     }
 
     fun add(categoryId: Long, day: LocalDate, note: String = ""): Entry {
@@ -108,23 +134,88 @@ class Store(context: Context) {
         val e = Entry(insertEntry(uid, categoryId, day, note), uid, categoryId, day, note)
         setList(categoryId, of(categoryId) + e)
         onTracked()
+        onEdited()
         return e
     }
 
     fun update(e: Entry) {
-        db.update("entry", ContentValues().apply { put("day", e.day.toEpochDay()); put("note", e.note) }, "id=?", arrayOf("${e.id}"))
+        writeEntry(e, deleted = false)
         setList(e.categoryId, of(e.categoryId).map { if (it.id == e.id) e else it })
+        onEdited()
     }
 
     fun delete(e: Entry) {
-        db.delete("entry", "id=?", arrayOf("${e.id}"))
+        writeEntry(e.copy(day = LocalDate.EPOCH, note = ""), deleted = true)
         setList(e.categoryId, of(e.categoryId).filter { it.id != e.id })
+        onEdited()
     }
 
     /** Macht [delete] rückgängig. */
     fun restore(e: Entry) {
         if (categories.none { it.id == e.categoryId } || of(e.categoryId).any { it.uid == e.uid }) return
-        setList(e.categoryId, of(e.categoryId) + e.copy(id = insertEntry(e.uid, e.categoryId, e.day, e.note)))
+        writeEntry(e, deleted = false)
+        setList(e.categoryId, of(e.categoryId) + e)
+        onEdited()
+    }
+
+    private fun writeEntry(e: Entry, deleted: Boolean) = db.execSQL(
+        "UPDATE entry SET day=?, note=?, deleted=?, mod=MAX(?, mod+1) WHERE id=?",
+        arrayOf<Any>(e.day.toEpochDay(), e.note, if (deleted) 1 else 0, now(), e.id),
+    )
+
+    private fun now() = System.currentTimeMillis()
+
+    /** Immer neuer als der bisherige Stand, auch wenn die Uhr nachgeht. */
+    private fun touch(table: String, id: Long) = db.execSQL("UPDATE $table SET mod=MAX(?, mod+1) WHERE id=?", arrayOf<Any>(now(), id))
+
+    private fun transaction(block: () -> Unit) {
+        db.beginTransaction()
+        try { block(); db.setTransactionSuccessful() } finally { db.endTransaction() }
+    }
+
+    /** Vollständiger Stand samt Löschmarken. */
+    fun syncData(): SyncData {
+        val uids = mutableMapOf<Long, String>()
+        val cats = db.rawQuery("SELECT id, uid, name, color, goal_count, goal_unit, goal_at_most, mod, deleted, merged_into FROM category", null).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    uids[c.getLong(0)] = c.getString(1)
+                    add(SyncCategory(c.getString(1), c.getString(2), c.getInt(3), goalAt(c), c.getLong(7), c.getInt(8) == 1, c.getString(9).ifEmpty { null }))
+                }
+            }
+        }
+        val list = db.rawQuery("SELECT uid, category_id, day, note, mod, deleted FROM entry", null).use { c ->
+            buildList {
+                while (c.moveToNext()) add(
+                    SyncEntry(c.getString(0), uids.getValue(c.getLong(1)), LocalDate.ofEpochDay(c.getLong(2)), c.getString(3), c.getLong(4), c.getInt(5) == 1)
+                )
+            }
+        }
+        return SyncData(cats, list)
+    }
+
+    /** Übernimmt einen zusammengeführten Stand; schreibt nur Unterschiede. */
+    fun applySync(new: SyncData) {
+        val old = syncData()
+        if (old == new) return
+        transaction {
+            for (c in new.categories.values) if (old.categories[c.uid] != c) {
+                val v = categoryValues(c.name, c.color, c.goal).apply {
+                    put("uid", c.uid); put("mod", c.mod); put("deleted", if (c.deleted) 1 else 0); put("merged_into", c.into ?: "")
+                }
+                if (db.update("category", v, "uid=?", arrayOf(c.uid)) == 0) db.insertOrThrow("category", null, v)
+            }
+            val ids = db.rawQuery("SELECT uid, id FROM category", null).use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getLong(1)) } }
+            for (e in new.entries.values) if (old.entries[e.uid] != e) {
+                val category = requireNotNull(ids[e.category]) { "Eintrag ohne Kategorie" }
+                val v = ContentValues().apply {
+                    put("uid", e.uid); put("category_id", category); put("day", e.day.toEpochDay()); put("note", e.note)
+                    put("mod", e.mod); put("deleted", if (e.deleted) 1 else 0)
+                }
+                if (db.update("entry", v, "uid=?", arrayOf(e.uid)) == 0) db.insertOrThrow("entry", null, v)
+            }
+        }
+        reload()
     }
 
     private fun setList(categoryId: Long, list: List<Entry>) {
@@ -140,7 +231,7 @@ class Store(context: Context) {
                 JSONObject().put("uid", e.uid).put("day", e.day.toString()).apply { if (e.note.isNotEmpty()) put("note", e.note) }
             )
             cats.put(JSONObject().put("uid", c.uid).put("name", c.name).put("color", c.color).put("entries", list).apply {
-                c.goal?.let { put("goal", JSONObject().put("count", it.count).put("unit", it.unit.name).put("atMost", it.atMost)) }
+                c.goal?.let { put("goal", it.toJson()) }
             })
         }
         return JSONObject().put("format", "strichliste").put("version", 2).put("categories", cats).toString(2)
@@ -154,43 +245,51 @@ class Store(context: Context) {
         val root = JSONObject(json)
         require(root.getString("format") == "strichliste" && root.getInt("version") in 1..2)
         var added = 0
-        db.beginTransaction()
-        try {
-            val byUid = categories.associate { it.uid to it.id }
+        transaction {
+            val byUid = db.rawQuery("SELECT uid, id, deleted FROM category", null).use { c ->
+                buildMap { while (c.moveToNext()) put(c.getString(0), c.getLong(1) to (c.getInt(2) == 1)) }
+            }
             val byName = categories.associate { it.name.lowercase() to it.id }.toMutableMap()
             val uids = entries.values.flatten().mapTo(mutableSetOf()) { it.uid }
             for (c in root.getJSONArray("categories").objects()) {
                 val uid = c.optString("uid").ifEmpty { newUid() }
                 val name = c.getString("name")
-                val id = byUid[uid] ?: byName.getOrPut(name.lowercase()) { insertCategory(uid, name, c.getInt("color"), c.optJSONObject("goal")?.let(::readGoal)) }
+                val known = byUid[uid]
+                val id = when {
+                    known != null && !known.second -> known.first
+                    name.lowercase() in byName -> byName.getValue(name.lowercase())
+                    known != null -> known.first.also { // bewusst aus der Sicherung zurückgeholt
+                        db.execSQL("UPDATE category SET deleted=0, merged_into='', name=? WHERE id=?", arrayOf<Any>(name, it))
+                        touch("category", it)
+                    }
+                    else -> insertCategory(uid, name, c.getInt("color"), c.optJSONObject("goal")?.let(::readGoal))
+                }
+                byName[name.lowercase()] = id
                 if (c.has("entries")) {
                     for (e in c.getJSONArray("entries").objects()) if (uids.add(e.getString("uid"))) {
-                        insertEntry(e.getString("uid"), id, LocalDate.parse(e.getString("day")), e.optString("note"))
+                        val day = LocalDate.parse(e.getString("day"))
+                        val old = db.rawQuery("SELECT id FROM entry WHERE uid=?", arrayOf(e.getString("uid"))).use { q -> if (q.moveToFirst()) q.getLong(0) else null }
+                        if (old == null) insertEntry(e.getString("uid"), id, day, e.optString("note"))
+                        else {
+                            db.execSQL("UPDATE entry SET category_id=? WHERE id=?", arrayOf<Any>(id, old))
+                            writeEntry(Entry(old, e.getString("uid"), id, day, e.optString("note")), deleted = false)
+                        }
                         added++
                     }
                 } else { // 1.0: höchstens ein Eintrag pro Tag, ohne uid
-                    val known = of(id).mapTo(mutableSetOf()) { it.day }
+                    val knownDays = of(id).mapTo(mutableSetOf()) { it.day }
                     val days = c.getJSONArray("days")
                     for (i in 0 until days.length()) {
                         val day = LocalDate.parse(days.getString(i))
-                        if (known.add(day)) { insertEntry(newUid(), id, day, ""); added++ }
+                        if (knownDays.add(day)) { insertEntry(newUid(), id, day, ""); added++ }
                     }
                 }
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
         reload()
+        onEdited()
         return added
     }
-
-    private fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
-
-    /** Ein unbekanntes Ziel aus einer neueren Version soll den Import nicht verhindern. */
-    private fun readGoal(o: JSONObject): Goal? = runCatching {
-        Goal(o.getInt("count"), GoalUnit.valueOf(o.getString("unit")), o.optBoolean("atMost")).also { require(it.count > 0) }
-    }.getOrNull()
 
     private fun categoryValues(name: String, color: Int, goal: Goal?) = ContentValues().apply {
         put("name", name)
@@ -201,23 +300,25 @@ class Store(context: Context) {
     }
 
     private fun insertCategory(uid: String, name: String, color: Int, goal: Goal?) =
-        db.insertOrThrow("category", null, categoryValues(name, color, goal).apply { put("uid", uid) })
+        db.insertOrThrow("category", null, categoryValues(name, color, goal).apply { put("uid", uid); put("mod", now()) })
 
     private fun insertEntry(uid: String, categoryId: Long, day: LocalDate, note: String) = db.insertOrThrow(
         "entry", null,
-        ContentValues().apply { put("uid", uid); put("category_id", categoryId); put("day", day.toEpochDay()); put("note", note) },
+        ContentValues().apply { put("uid", uid); put("category_id", categoryId); put("day", day.toEpochDay()); put("note", note); put("mod", now()) },
     )
 
+    /** Erwartet goal_count, goal_unit, goal_at_most in den Spalten 4 bis 6. */
+    private fun goalAt(c: Cursor) = if (c.getInt(4) > 0) Goal(c.getInt(4), GoalUnit.valueOf(c.getString(5)), c.getInt(6) == 1) else null
+
     private fun reload() {
-        categories = db.rawQuery("SELECT id, uid, name, color, goal_count, goal_unit, goal_at_most FROM category ORDER BY id", null).use { c ->
+        categories = db.rawQuery("SELECT id, uid, name, color, goal_count, goal_unit, goal_at_most FROM category WHERE deleted=0 ORDER BY id", null).use { c ->
             buildList {
                 while (c.moveToNext()) {
-                    val goal = if (c.getInt(4) > 0) Goal(c.getInt(4), GoalUnit.valueOf(c.getString(5)), c.getInt(6) == 1) else null
-                    add(Category(c.getLong(0), c.getString(1), c.getString(2), c.getInt(3), goal))
+                    add(Category(c.getLong(0), c.getString(1), c.getString(2), c.getInt(3), goalAt(c)))
                 }
             }
         }
-        entries = db.rawQuery("SELECT id, uid, category_id, day, note FROM entry ORDER BY day, id", null).use { c ->
+        entries = db.rawQuery("SELECT id, uid, category_id, day, note FROM entry WHERE deleted=0 ORDER BY day, id", null).use { c ->
             buildList {
                 while (c.moveToNext()) add(
                     Entry(c.getLong(0), c.getString(1), c.getLong(2), LocalDate.ofEpochDay(c.getLong(3)), c.getString(4))

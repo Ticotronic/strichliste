@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -70,13 +71,14 @@ import java.time.LocalDate
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
-    store: Store, prefs: Prefs, today: LocalDate, snackbar: SnackbarHostState,
+    store: Store, prefs: Prefs, sync: Sync?, today: LocalDate, snackbar: SnackbarHostState,
     actions: Actions, onOpen: (Long) -> Unit,
 ) {
     val resolver = LocalContext.current.contentResolver
     var creating by rememberSaveable { mutableStateOf(false) }
     var pickingFor by rememberSaveable { mutableStateOf<Long?>(null) }
     var reminder by rememberSaveable { mutableStateOf(false) }
+    var syncing by rememberSaveable { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
 
     val exporter = rememberLauncherForActivityResult(CreateDocument("application/json")) { uri ->
@@ -96,8 +98,12 @@ fun HomeScreen(
     Scaffold(
         topBar = {
             TopAppBar({ Text("Strichliste") }, actions = {
+                if (sync?.error != null && sync.account != null) IconButton({ syncing = true }) {
+                    Icon(Icons.Default.Warning, "Problem beim Nextcloud-Sync", tint = MaterialTheme.colorScheme.error)
+                }
                 IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Menü") }
                 DropdownMenu(menu, { menu = false }) {
+                    if (sync != null) DropdownMenuItem({ Text("Nextcloud-Sync") }, { menu = false; syncing = true })
                     DropdownMenuItem({ Text("Erinnerung") }, { menu = false; reminder = true })
                     DropdownMenuItem({ Text("Sicherung speichern") }, {
                         menu = false; exporter.launch("strichliste-$today.json")
@@ -151,6 +157,8 @@ fun HomeScreen(
             actions.add(c, it)
         }
     }
+
+    if (syncing && sync != null) SyncDialog(sync) { syncing = false }
 
     if (reminder) ReminderDialog(prefs) { reminder = false }
 }

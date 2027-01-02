@@ -1,0 +1,9 @@
+<!-- Nur verschlüsselt. Selbst installierte Zertifikate gelten auch, für eigene Server mit eigener CA. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
